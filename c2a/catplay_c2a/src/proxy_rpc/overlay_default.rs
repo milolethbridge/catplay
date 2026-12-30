@@ -1,6 +1,9 @@
 use crate::{
     proxy_rpc::{HidUiEvent, OverlayPeerState, OverlayPolicy},
-    ui::{PhoneOption, SwitchPhoneHit, SwitchPhoneOption, UiState, hit_test_phone_card, hit_test_switch_phone},
+    ui::{
+        PhoneOption, SwitchPhoneHit, SwitchPhoneOption, UiState, hit_test_connecting_cancel, hit_test_phone_card,
+        hit_test_switch_phone,
+    },
 };
 use catplay_bt::BluezManager;
 use catplay_carplay_rx_gadget::{PairedPhone, PhoneConnectStatus, PhoneSelectionHandle};
@@ -282,6 +285,27 @@ impl OverlayPolicy for OverlayPolicyDefault {
             return false;
         }
 
+        // 1b. Active Connecting screen (unconnected or mid-session switch winding down):
+        // allow tapping the Cancel button or pressing the rotary knob to abort immediately.
+        let showing_connecting = matches!(self.phone_picker.status(), PhoneConnectStatus::Connecting { .. })
+            && (self.peer == OverlayPeerState::Unconnected || self.phone_picker.has_switch_target());
+        if showing_connecting {
+            match event {
+                HidUiEvent::TouchUp { x, y } => {
+                    if hit_test_connecting_cancel(x, y, self.width, self.height, self.dpi) {
+                        info!("Connecting screen: Cancel tapped");
+                        self.phone_picker.cancel_connecting();
+                    }
+                }
+                HidUiEvent::SelectPress => {
+                    info!("Connecting screen: Cancel triggered via knob");
+                    self.phone_picker.cancel_connecting();
+                }
+                HidUiEvent::TouchDown { .. } | HidUiEvent::DialDelta(_) | HidUiEvent::AnyButton => {}
+            }
+            return false;
+        }
+
         // 2. Active in-session Switch Phone overlay: consume touch & rotary knob events.
         if self.peer != OverlayPeerState::Unconnected {
             if !self.switcher_open {
@@ -477,5 +501,30 @@ mod tests {
         assert!(!policy.on_hid_event(HidUiEvent::SelectPress));
         assert_eq!(policy.take_action(), Some(OverlayAction::ReturnToCarUi));
         assert_eq!(policy.overlay(), None);
+    }
+
+    #[tokio::test]
+    async fn connecting_cancel_button_returns_immediately_to_phone_picker() {
+        let (picker, _m1, m2) = sample_picker();
+        let dpi = 800.0 / (174.0 / 25.4);
+        let mut policy = OverlayPolicyDefault::new(800, 480, dpi, picker.clone());
+        policy.set_peer_state(OverlayPeerState::Unconnected);
+
+        picker.set_connecting(m2, "Lil's iPhone".into());
+        assert!(matches!(policy.overlay(), Some(UiState::Connecting { .. })));
+
+        // Tapping outside the Cancel pill (e.g. near top logo) must not cancel.
+        assert!(!policy.on_hid_event(HidUiEvent::TouchUp { x: 400, y: 120 }));
+        assert!(matches!(policy.overlay(), Some(UiState::Connecting { .. })));
+
+        // Tapping the Cancel pill (centered at 50%, 84.5% -> 400, 406) cancels immediately to SelectPhone.
+        assert!(!policy.on_hid_event(HidUiEvent::TouchUp { x: 400, y: 406 }));
+        assert!(matches!(policy.overlay(), Some(UiState::SelectPhone { devices, .. }) if devices.len() == 2));
+
+        // Rotary knob SelectPress on Connecting also cancels immediately.
+        picker.set_connecting(m2, "Lil's iPhone".into());
+        assert!(matches!(policy.overlay(), Some(UiState::Connecting { .. })));
+        assert!(!policy.on_hid_event(HidUiEvent::SelectPress));
+        assert!(matches!(policy.overlay(), Some(UiState::SelectPhone { devices, .. }) if devices.len() == 2));
     }
 }

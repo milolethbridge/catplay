@@ -90,6 +90,8 @@ struct Inner {
     paired_cache: Vec<PairedPhone>,
     /// Peers recently seen initiating a Bluetooth connection (proves they are in range).
     seen_peers: HashMap<MacAddr6, Instant>,
+    /// Monotonic counter incremented whenever the user cancels an in-progress connection.
+    cancel_gen: u64,
     /// Monotonic version counter bumped on every status change.
     version: u64,
 }
@@ -124,6 +126,7 @@ impl PhoneSelectionHandle {
                 active_session_name: None,
                 paired_cache: Vec::new(),
                 seen_peers: HashMap::new(),
+                cancel_gen: 0,
                 version: 0,
             })),
             ui_notify: Arc::new(Notify::new()),
@@ -390,6 +393,56 @@ impl PhoneSelectionHandle {
             .take()
     }
 
+    pub fn cancel_gen(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel_gen
+    }
+
+    /// Cancels an in-progress connection attempt (from the startup picker, auto-connect,
+    /// or mid-session Switch Phone). Immediately returns to `SelectPhone` with `holding = true`
+    /// when two or more paired phones are cached, or `Idle` otherwise, and wakes the BT connector
+    /// so any in-flight invite or Wi-Fi wait aborts right away.
+    pub fn cancel_connecting(&self) -> bool {
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if !matches!(guard.status, PhoneConnectStatus::Connecting { .. }) && guard.switch_target.is_none() {
+                return false;
+            }
+            guard.cancel_gen = guard.cancel_gen.wrapping_add(1);
+            guard.switch_target = None;
+            guard.chosen_peer = None;
+            guard.allowed_peer = None;
+            if guard.paired_cache.len() >= 2 {
+                guard.holding = true;
+                guard.status = PhoneConnectStatus::Selecting {
+                    devices: guard.paired_cache.clone(),
+                };
+            } else {
+                guard.holding = false;
+                guard.status = PhoneConnectStatus::Idle;
+            }
+            guard.version += 1;
+        }
+        self.ui_notify.notify_waiters();
+        self.bt_notify.notify_waiters();
+        true
+    }
+
+    /// Completes as soon as `cancel_connecting()` has been called after `since_gen`.
+    pub async fn wait_cancelled(&self, since_gen: u64) {
+        loop {
+            let notified = self.bt_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.cancel_gen() != since_gen {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     pub async fn wait_ui_change(&self) {
         self.ui_notify.notified().await;
     }
@@ -549,6 +602,53 @@ mod tests {
         assert!(!handle.has_switch_target());
         assert_eq!(handle.status(), PhoneConnectStatus::Idle);
         assert_eq!(handle.active_peer(), Some(m2));
+    }
+
+    #[test]
+    fn cancel_connecting_returns_to_selecting_and_blocks_peers_when_two_cached() {
+        let handle = PhoneSelectionHandle::new();
+        let m1 = MacAddr6::from_str("AC:DF:A1:07:B0:08").unwrap();
+        let m2 = MacAddr6::from_str("AA:BB:CC:DD:EE:02").unwrap();
+        let phones = vec![
+            PairedPhone { mac: m1, name: "Milo's iPhone".into() },
+            PairedPhone { mac: m2, name: "Lil's iPhone".into() },
+        ];
+        handle.set_paired_cache(phones.clone());
+
+        let g0 = handle.cancel_gen();
+        handle.request_switch(phones[1].clone());
+        assert!(handle.has_switch_target());
+        assert!(!handle.is_holding());
+        assert!(!handle.is_peer_blocked(m2));
+
+        assert!(handle.cancel_connecting());
+        assert_ne!(handle.cancel_gen(), g0);
+        assert!(!handle.has_switch_target());
+        assert!(handle.is_holding());
+        assert!(handle.is_peer_blocked(m1));
+        assert!(handle.is_peer_blocked(m2));
+        assert!(handle.is_airplay_peer_blocked(&m2.to_string(), "Lil's iPhone"));
+        assert_eq!(
+            handle.status(),
+            PhoneConnectStatus::Selecting { devices: phones }
+        );
+        // Second cancel while already Selecting is a no-op.
+        assert!(!handle.cancel_connecting());
+    }
+
+    #[test]
+    fn cancel_connecting_returns_to_idle_with_single_paired_phone() {
+        let handle = PhoneSelectionHandle::new();
+        let m1 = MacAddr6::from_str("AC:DF:A1:07:B0:08").unwrap();
+        handle.set_paired_cache(vec![PairedPhone {
+            mac: m1,
+            name: "Milo's iPhone".into(),
+        }]);
+        handle.set_connecting(m1, "Milo's iPhone".into());
+        assert!(handle.cancel_connecting());
+        assert!(!handle.is_holding());
+        assert_eq!(handle.allowed_peer(), None);
+        assert_eq!(handle.status(), PhoneConnectStatus::Idle);
     }
 
     #[test]

@@ -18,7 +18,7 @@ use catplay_util::{
 use log::{debug, error, info, trace, warn};
 use macaddr::MacAddr6;
 
-use crate::{CarPlayServerSession, CarPlaySessionIdentity, PairedPhone, PhoneSelectionHandle, parse_peer_mac};
+use crate::{CarPlayServerSession, CarPlaySessionIdentity, PairedPhone, PhoneConnectStatus, PhoneSelectionHandle, parse_peer_mac};
 
 const MAC_HEALTHCHECK_INTERVAL: Duration = Duration::from_secs(2);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(2200);
@@ -263,6 +263,77 @@ fn sort_paired_devices(mut devices: Vec<PairedDevice>, last_peer: Option<MacAddr
     devices
 }
 
+async fn connect_target_peer(
+    hci: &str,
+    target: &PairedPhone,
+    picker: &PhoneSelectionHandle,
+    cancel_gen: u64,
+    invite_timeout: Duration,
+    disconnect_others: &[PairedPhone],
+) {
+    if picker.cancel_gen() != cancel_gen {
+        return;
+    }
+
+    for other in disconnect_others {
+        if other.mac != target.mac {
+            if picker.cancel_gen() != cancel_gen {
+                return;
+            }
+            let _ = BluetoothManager::disconnect_peer(hci, other.mac).await;
+        }
+    }
+
+    let invited = tokio::select! {
+        ok = invite_peer_with_timeout(hci, target.mac, invite_timeout) => ok,
+        _ = picker.wait_cancelled(cancel_gen) => {
+            info!("User cancelled connecting to {} ({}) during BT invite", target.name, target.mac);
+            let hci_owned = hci.to_string();
+            let mac = target.mac;
+            spawn(async move {
+                let _ = BluetoothManager::disconnect_peer(&hci_owned, mac).await;
+            })
+            .detach();
+            return;
+        }
+    };
+
+    if invited {
+        // Wait for the AirPlay Wi-Fi session to come up (CarPlayWirelessGadget aborts this
+        // task as soon as the session is active). If Wi-Fi handoff stalls or user cancels,
+        // bail out cleanly rather than leaving `allowed_peer` locked.
+        tokio::select! {
+            _ = sleep(Duration::from_secs(25)) => {
+                warn!(
+                    "Phone {} ({}) accepted BT invite but did not establish Wi-Fi CarPlay; returning to probe",
+                    target.name, target.mac
+                );
+                if picker.cancel_gen() == cancel_gen {
+                    picker.set_idle();
+                }
+            }
+            _ = picker.wait_cancelled(cancel_gen) => {
+                info!("User cancelled connecting to {} ({}) while awaiting Wi-Fi CarPlay", target.name, target.mac);
+                let hci_owned = hci.to_string();
+                let mac = target.mac;
+                spawn(async move {
+                    let _ = BluetoothManager::disconnect_peer(&hci_owned, mac).await;
+                })
+                .detach();
+            }
+        }
+        return;
+    }
+
+    warn!(
+        "Phone {} ({}) did not complete connect within timeout; returning to probe",
+        target.name, target.mac
+    );
+    if picker.cancel_gen() == cancel_gen {
+        picker.set_idle();
+    }
+}
+
 /// Runs the smart Bluetooth auto-connect / multi-phone picker workflow while no CarPlay session is active:
 /// - 0 paired phones: wait quietly on the starting screen for Bluetooth pairing.
 /// - 1 paired phone: auto-connect directly (same fast/slow retry behaviour as stock).
@@ -270,47 +341,43 @@ fn sort_paired_devices(mut devices: Vec<PairedDevice>, last_peer: Option<MacAddr
 ///   if 2+ are in range show the interactive picker screen and wait for user choice.
 async fn run_phone_connector(hci: String, last_peer: Option<MacAddr6>, picker: PhoneSelectionHandle) {
     loop {
+        let cancel_gen = picker.cancel_gen();
         if let Some(target) = picker.take_switch_target() {
             info!("Explicit phone switch requested -> {} ({})", target.name, target.mac);
-            picker.set_connecting(target.mac, target.name.clone());
 
             // Disconnect any other paired phones over Bluetooth so only the chosen phone
             // receives Wi-Fi handoff.
-            if let Ok(paired) = BluetoothManager::list_paired_devices(&hci).await {
+            let others: Vec<PairedPhone> = if let Ok(paired) = BluetoothManager::list_paired_devices(&hci).await {
                 let sorted = sort_paired_devices(paired, Some(target.mac));
-                picker.set_paired_cache(
-                    sorted
-                        .iter()
-                        .map(|d| PairedPhone {
-                            mac: d.mac,
-                            name: d.name.clone(),
-                        })
-                        .collect(),
-                );
-                for other in &sorted {
-                    if other.mac != target.mac {
-                        let _ = BluetoothManager::disconnect_peer(&hci, other.mac).await;
-                    }
-                }
-            }
+                let cache: Vec<PairedPhone> = sorted
+                    .iter()
+                    .map(|d| PairedPhone {
+                        mac: d.mac,
+                        name: d.name.clone(),
+                    })
+                    .collect();
+                picker.set_paired_cache(cache.clone());
+                cache
+            } else {
+                picker.paired_cache()
+            };
 
-            if invite_peer_with_timeout(&hci, target.mac, Duration::from_secs(25)).await {
-                // Wait for the AirPlay Wi-Fi session to come up (CarPlayWirelessGadget aborts this
-                // task as soon as the session is active). If Wi-Fi handoff stalls, fall back cleanly
-                // rather than leaving `allowed_peer` locked forever.
-                sleep(Duration::from_secs(25)).await;
-                warn!(
-                    "Requested switch target {} ({}) accepted BT invite but did not establish Wi-Fi CarPlay; falling back to discovery",
-                    target.name, target.mac
-                );
-                picker.set_idle();
-                continue;
-            }
-            warn!(
-                "Requested switch target {} ({}) did not connect within timeout; falling back to discovery",
-                target.name, target.mac
-            );
-            picker.set_idle();
+            connect_target_peer(&hci, &target, &picker, cancel_gen, Duration::from_secs(25), &others).await;
+            continue;
+        }
+
+        if let Some(chosen) = picker.take_chosen() {
+            info!("User selected phone: {} ({})", chosen.name, chosen.mac);
+            let others = picker.paired_cache();
+            connect_target_peer(&hci, &chosen, &picker, cancel_gen, Duration::from_secs(25), &others).await;
+            continue;
+        }
+
+        // If the user cancelled back to the phone picker, hold right there without re-probing
+        // until they pick a phone (or a switch target arrives).
+        if matches!(picker.status(), PhoneConnectStatus::Selecting { .. }) {
+            picker.wait_bt_event().await;
+            continue;
         }
 
         let paired = match BluetoothManager::list_paired_devices(&hci).await {
@@ -328,12 +395,7 @@ async fn run_phone_connector(hci: String, last_peer: Option<MacAddr6>, picker: P
                 sorted
             }
             Err(err) => {
-                debug!("Failed to list BlueZ paired devices: {err:?}");
-                // Fallback to legacy single-peer reconnect if we know last_peer
-                if let Some(mac) = last_peer {
-                    connect_single_peer(&hci, mac, None, &picker).await;
-                    return;
-                }
+                debug!("Failed to list paired BlueZ devices: {err:?}");
                 sleep(Duration::from_secs(2)).await;
                 continue;
             }
@@ -350,10 +412,31 @@ async fn run_phone_connector(hci: String, last_peer: Option<MacAddr6>, picker: P
             1 => {
                 let dev = &paired[0];
                 info!("Single paired phone ({} / {}), auto-connecting", dev.name, dev.mac);
-                // Keep Idle (cat screen) while paging until the phone responds or connects.
+                // Keep Idle (start screen) while paging until the phone responds or connects.
                 picker.set_idle();
+                let cancel_gen = picker.cancel_gen();
                 connect_single_peer(&hci, dev.mac, Some(&dev.name), &picker).await;
-                return;
+                // Wait for AirPlay Wi-Fi session (task is aborted once live), or bail on cancel/stall.
+                tokio::select! {
+                    _ = sleep(Duration::from_secs(25)) => {
+                        warn!(
+                            "Single paired phone {} ({}) accepted BT invite but did not establish Wi-Fi CarPlay; retrying",
+                            dev.name, dev.mac
+                        );
+                        if picker.cancel_gen() == cancel_gen {
+                            picker.set_idle();
+                        }
+                    }
+                    _ = picker.wait_cancelled(cancel_gen) => {
+                        info!("User cancelled connecting to {} ({})", dev.name, dev.mac);
+                        let hci_owned = hci.clone();
+                        let mac = dev.mac;
+                        spawn(async move {
+                            let _ = BluetoothManager::disconnect_peer(&hci_owned, mac).await;
+                        })
+                        .detach();
+                    }
+                }
             }
             _ => {
                 info!(
@@ -396,18 +479,9 @@ async fn run_phone_connector(hci: String, last_peer: Option<MacAddr6>, picker: P
                             "Exactly one paired phone in range ({} / {}), auto-connecting",
                             only.name, only.mac
                         );
+                        let cancel_gen = picker.cancel_gen();
                         picker.set_connecting(only.mac, only.name.clone());
-                        if invite_peer_with_timeout(&hci, only.mac, Duration::from_secs(20)).await {
-                            // Wait for AirPlay Wi-Fi session (aborted automatically once live).
-                            sleep(Duration::from_secs(25)).await;
-                            warn!(
-                                "Auto-connected phone {} ({}) accepted BT invite but did not establish Wi-Fi CarPlay; re-probing",
-                                only.name, only.mac
-                            );
-                            picker.set_idle();
-                            continue;
-                        }
-                        // Phone went out of range or failed; re-probe on next iteration
+                        connect_target_peer(&hci, only, &picker, cancel_gen, Duration::from_secs(20), &[]).await;
                     }
                     _ => {
                         info!(
@@ -417,38 +491,22 @@ async fn run_phone_connector(hci: String, last_peer: Option<MacAddr6>, picker: P
                         picker.set_selecting(in_range.clone());
 
                         // Wait until the user picks a phone on the head unit screen/knob.
-                        let chosen = loop {
+                        let (chosen, cancel_gen) = loop {
+                            let cg = picker.cancel_gen();
                             if let Some(c) = picker.take_chosen() {
-                                break c;
+                                break (c, cg);
+                            }
+                            if picker.has_switch_target() {
+                                break (PairedPhone { mac: MacAddr6::nil(), name: String::new() }, cg);
                             }
                             picker.wait_bt_event().await;
                         };
-
-                        info!("User selected phone: {} ({})", chosen.name, chosen.mac);
-                        picker.set_connecting(chosen.mac, chosen.name.clone());
-
-                        // Disconnect any other paired phones that may have established a BT link
-                        // so only the chosen phone receives Wi-Fi handoff.
-                        for other in &in_range {
-                            if other.mac != chosen.mac {
-                                let _ = BluetoothManager::disconnect_peer(&hci, other.mac).await;
-                            }
-                        }
-
-                        if invite_peer_with_timeout(&hci, chosen.mac, Duration::from_secs(25)).await {
-                            // Wait for AirPlay Wi-Fi session (aborted automatically once live).
-                            sleep(Duration::from_secs(25)).await;
-                            warn!(
-                                "Selected phone {} ({}) accepted BT invite but did not establish Wi-Fi CarPlay; returning to probe",
-                                chosen.name, chosen.mac
-                            );
-                            picker.set_idle();
+                        if chosen.mac == MacAddr6::nil() && picker.has_switch_target() {
                             continue;
                         }
-                        warn!(
-                            "Selected phone {} ({}) did not complete connect; returning to probe",
-                            chosen.name, chosen.mac
-                        );
+
+                        info!("User selected phone: {} ({})", chosen.name, chosen.mac);
+                        connect_target_peer(&hci, &chosen, &picker, cancel_gen, Duration::from_secs(25), &in_range).await;
                     }
                 }
             }

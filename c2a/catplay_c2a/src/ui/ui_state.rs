@@ -193,6 +193,28 @@ pub fn hit_test_switch_phone(count: usize, x: u32, y: u32, width: u32, height: u
     None
 }
 
+/// Returns the `UiRect` for the "Cancel" pill button on the `Connecting` screen.
+pub fn connecting_cancel_rect() -> UiRect {
+    UiRect {
+        x: Unit::Percent(0.5),
+        y: Unit::Percent(0.845),
+        w: Unit::Percent(0.32),
+        h: Unit::Percent(0.125),
+        anchor: Anchor::Center,
+    }
+}
+
+/// Returns `true` if `(x, y)` in screen pixel coordinates hits the "Cancel" pill on `Connecting`.
+pub fn hit_test_connecting_cancel(x: u32, y: u32, width: u32, height: u32, dpi: f32) -> bool {
+    let r = resolve_rect(connecting_cancel_rect(), width as i32, height as i32, dpi);
+    let pad_x = 12u32;
+    let pad_y = 12u32;
+    x >= r.x.saturating_sub(pad_x)
+        && x <= r.x.saturating_add(r.w).saturating_add(pad_x)
+        && y >= r.y.saturating_sub(pad_y)
+        && y <= r.y.saturating_add(r.h).saturating_add(pad_y)
+}
+
 fn format_pin(pin: &str) -> String {
     let digits: String = pin.chars().filter(|c| !c.is_whitespace()).collect();
     if digits.len() == 6 {
@@ -319,6 +341,7 @@ impl UiState {
                 });
                 let active_dot = ticks % 3;
                 let device_label = truncate_name(device, 26);
+                let cancel_rect = connecting_cancel_rect();
 
                 ops.extend_from_slice(&[
                     RenderOp::SetBackground { rgba: BG_BLACK },
@@ -326,9 +349,9 @@ impl UiState {
                         id: "logo".into(),
                         rect: UiRect {
                             x: Unit::Percent(0.5),
-                            y: Unit::Percent(0.35),
-                            w: Unit::Dp(164.0),
-                            h: Unit::Dp(164.0),
+                            y: Unit::Percent(0.29),
+                            w: Unit::Dp(148.0),
+                            h: Unit::Dp(148.0),
                             anchor: Anchor::Center,
                         },
                     },
@@ -336,7 +359,7 @@ impl UiState {
                         text: format!("Connecting to {device_label}"),
                         rect: UiRect {
                             x: Unit::Percent(0.5),
-                            y: Unit::Percent(0.64),
+                            y: Unit::Percent(0.55),
                             w: Unit::Percent(0.88),
                             h: Unit::Dp(0.0),
                             anchor: Anchor::Center,
@@ -348,21 +371,46 @@ impl UiState {
                     },
                     RenderOp::FillCircle {
                         cx: Unit::Percent(0.47),
-                        cy: Unit::Percent(0.76),
+                        cy: Unit::Percent(0.67),
                         radius_dp: if active_dot == 0 { 5.5 } else { 4.2 },
                         rgba: if active_dot == 0 { DOT_ACTIVE } else { DOT_INACTIVE },
                     },
                     RenderOp::FillCircle {
                         cx: Unit::Percent(0.50),
-                        cy: Unit::Percent(0.76),
+                        cy: Unit::Percent(0.67),
                         radius_dp: if active_dot == 1 { 5.5 } else { 4.2 },
                         rgba: if active_dot == 1 { DOT_ACTIVE } else { DOT_INACTIVE },
                     },
                     RenderOp::FillCircle {
                         cx: Unit::Percent(0.53),
-                        cy: Unit::Percent(0.76),
+                        cy: Unit::Percent(0.67),
                         radius_dp: if active_dot == 2 { 5.5 } else { 4.2 },
                         rgba: if active_dot == 2 { DOT_ACTIVE } else { DOT_INACTIVE },
+                    },
+                    RenderOp::FillRoundedRect {
+                        rect: cancel_rect,
+                        radius_dp: 24.0,
+                        rgba: CARD_BG,
+                    },
+                    RenderOp::StrokeRoundedRect {
+                        rect: cancel_rect,
+                        radius_dp: 24.0,
+                        thickness_dp: 1.5,
+                        rgba: CARD_BORDER,
+                    },
+                    RenderOp::DrawText {
+                        text: "Cancel".into(),
+                        rect: UiRect {
+                            x: cancel_rect.x,
+                            y: cancel_rect.y,
+                            w: cancel_rect.w,
+                            h: Unit::Dp(0.0),
+                            anchor: Anchor::Center,
+                        },
+                        align: TextAlign::Center,
+                        font_id: FONT_HEAD.into(),
+                        font_size_pt: 15.0,
+                        color: TEXT_PRIMARY,
                     },
                     RenderOp::ReleaseAsset { id: "logo".into() },
                 ]);
