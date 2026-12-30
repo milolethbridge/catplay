@@ -8,7 +8,7 @@ use catplay_carplay::{
     carplay_rx::sink::AirPlayServerShared,
     carplay_tx::{AirPlayTransmitterImpl, AirPlayTransmitterSessionError, TeardownGuard},
 };
-use catplay_carplay_rx_gadget::{CarPlayWirelessGadget, CarPlayWirelessGadgetError, CarPlayWirelessGadgetState};
+use catplay_carplay_rx_gadget::{CarPlayWirelessGadget, CarPlayWirelessGadgetError, CarPlayWirelessGadgetState, PhoneSelectionHandle};
 use catplay_carplay_tx_gadget::client::{CarPlayUsbClientGadget, CarPlayUsbClientGadgetError, CarPlayUsbClientGadgetStatus};
 use catplay_hap::HomekitStorageRef;
 use catplay_iap2_usb::GadgetError;
@@ -16,7 +16,7 @@ use catplay_mfi::MfiDeficeRef;
 use catplay_util::{
     AsyncShutdown, EventReconciler, EventSleeper, EventToken, Reconcilable, Reconciler, deadline_after, event_select, mpsc,
 };
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use tokio::sync::Mutex as TokioMutex;
 
 use crate::proxy_rpc::{CarManager, CarPlayRxSession, TxAdapter, TxAdapterOp};
@@ -52,6 +52,7 @@ pub struct ProdGadget {
     pending_transmitter: Arc<TokioMutex<Option<TeardownGuard<AirPlayTransmitterImpl>>>>,
 
     last_tx: Arc<Mutex<Option<ProdGadgetSession>>>,
+    phone_picker: PhoneSelectionHandle,
     burst_wakeups: bool,
 }
 
@@ -111,6 +112,7 @@ impl ProdGadget {
                 tx: None,
                 pending_transmitter: Default::default(),
                 last_tx: Default::default(),
+                phone_picker: PhoneSelectionHandle::new(),
                 burst_wakeups: false,
             },
             Ok(ProdGadgetState::Initial),
@@ -217,13 +219,22 @@ impl Reconcilable for ProdGadget {
                 self.cfg.wpa,
                 self.cfg.channel,
                 Some(&self.cfg.bt_cache_file),
+                self.phone_picker.clone(),
                 {
                     let car = self.last_tx.clone();
+                    let picker = self.phone_picker.clone();
 
                     move || {
-                        let Some(car) = car.lock().unwrap().clone() else {
+                        if picker.is_holding() {
+                            info!("Rejecting unsolicited AirPlay session while phone picker is active");
+                            return CarPlayRxSession::reject();
+                        }
+                        let Some(car) = car.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
                             return CarPlayRxSession::reject();
                         };
+                        if car.proxy_tx.is_closed() {
+                            return CarPlayRxSession::reject();
+                        }
 
                         let sess = TxAdapter::new(car.proxy_tx.clone());
                         CarPlayRxSession::new(sess)
@@ -256,19 +267,41 @@ impl Reconcilable for ProdGadget {
             && let Some(transmitter) = tx.child_mut().pop_transmitter()
         {
             debug!("Got a transmitter");
-            // pending_transmitter.replace(transmitter);
 
             let proxy_chan = mpsc::unbounded();
             let car_state = ProdGadgetSession { proxy_tx: proxy_chan.0 };
 
-            let transmitter2 = CarManager::new(transmitter, proxy_chan.1, self.cfg.persist_dir.clone());
-            transmitter2.await.expect("TODO").background();
-            self.last_tx.lock().unwrap().replace(car_state);
+            match CarManager::new(
+                transmitter,
+                proxy_chan.1,
+                self.cfg.persist_dir.clone(),
+                self.phone_picker.clone(),
+            )
+            .await
+            {
+                Ok(mgr) => {
+                    mgr.background();
+                    self.last_tx
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .replace(car_state);
+                }
+                Err(err) => {
+                    warn!("Failed to initialize CarManager (e.g. missing display in car /info): {err}");
+                }
+            }
         }
 
-        // TODO: this doesn't properly go back to `blocked` after transmit session is closed
-        rx.child_mut()
-            .set_invites_blocked(self.last_tx.lock().unwrap().is_none());
+        // Audit A2: clear dead last_tx once CarManager exits so invites return to blocked.
+        let has_live_tx = {
+            let mut guard = self.last_tx.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.as_ref().is_some_and(|s| s.proxy_tx.is_closed()) {
+                info!("CarManager session ended; clearing stale TX handle and blocking invites");
+                guard.take();
+            }
+            guard.is_some()
+        };
+        rx.child_mut().set_invites_blocked(!has_live_tx);
 
         match _status {
             ProdGadgetState::Initial => ProdGadgetState::WaitingForUdc.into(),

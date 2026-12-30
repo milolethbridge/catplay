@@ -5,7 +5,7 @@ use catplay_carplay::{
     clock::{MediaClockBox, NtpU64},
     events::CommandPending,
     modes::{ChangeModesResponse, ResourceTransferPriority},
-    msg::{Command, CommandType, ControllerFeature, Display, HidDevice, InfoMessageResponse},
+    msg::{Command, CommandType, ControllerFeature, InfoMessageResponse},
     rtsp_frame::{HttpStatus, RtspError, RtspResponse, RtspResult},
     screen::tx::ScreenTransmitProxy,
     video::Pts,
@@ -26,9 +26,11 @@ use std::{
 use crate::{
     audiov2::AudioProxyUtil,
     proxy_rpc::{
-        AltScreenManager, ModesArbiter, TxAdapterOp, car_to_iphone_command_task::CarToIphoneCommandTask, overlay_manager::OverlayManager,
+        AltScreenManager, HidInputDecoder, ModesArbiter, TxAdapterOp, car_to_iphone_command_task::CarToIphoneCommandTask,
+        overlay_manager::OverlayManager,
     },
 };
+use catplay_carplay_rx_gadget::PhoneSelectionHandle;
 
 use super::audio_info::filter_audio_sample_rates;
 
@@ -46,6 +48,7 @@ pub struct CarManager {
     tx_closed: Option<AirPlayTransmitterSessionError>,
 
     overlay: OverlayManager,
+    hid_decoder: HidInputDecoder,
     alt_screen: AltScreenManager,
 
     modes: ModesArbiter,
@@ -86,6 +89,7 @@ impl CarManager {
         car: TeardownGuard<AirPlayTransmitterProxyRef>,
         proxy_rx: mpsc::UnboundedReceiver<TxAdapterOp>,
         persist_dir: Option<PathBuf>,
+        phone_picker: PhoneSelectionHandle,
     ) -> RtspResult<Self> {
         let info = car.info_cached();
         let car_media_clock = car.media_clock();
@@ -97,7 +101,8 @@ impl CarManager {
             screen.max_fps.unwrap_or(30),
             screen.dpi(),
         );
-        let overlay = OverlayManager::new(width, height, fps, dpi, persist_dir);
+        let hid_decoder = HidInputDecoder::from_hid_devices(&info.hid_devices, width, height);
+        let overlay = OverlayManager::new(width, height, fps, dpi, persist_dir, phone_picker);
 
         Ok(Self {
             car_media_clock,
@@ -106,6 +111,7 @@ impl CarManager {
             iphone_features: Default::default(),
             cmd_next: None,
             overlay,
+            hid_decoder,
             alt_screen: Default::default(),
             tx_closed: None,
 
@@ -236,17 +242,19 @@ impl CarManager {
                     "Recovering car command {:?} after iPhone proxy ended without response",
                     completed.command
                 );
+                if matches!(completed.command, Command::ChangeModes(_)) {
+                    self.modes.on_peer_change_modes_failed();
+                }
                 Self::recover_inflight(&mut completed.cmd);
-
-                // TODO: if recover_inflight did nothing, throw sanity error here
-            } else if let Command::ChangeModes(ref _v) = completed.command
-                && let Some(resp) = completed.response
-                && let Ok(p) = resp.get_plist()
-            {
-                // TODO: if command completed without response, there probably should be a seperate path
-                // that clears FIFO state
-                warn!("FIFO on_peer_change_modes_end {p:?}");
-                self.modes.on_peer_change_modes_end(&p);
+            } else if let Command::ChangeModes(ref _v) = completed.command {
+                if let Some(resp) = completed.response
+                    && let Ok(p) = resp.get_plist()
+                {
+                    warn!("FIFO on_peer_change_modes_end {p:?}");
+                    self.modes.on_peer_change_modes_end(&p);
+                } else {
+                    self.modes.on_peer_change_modes_failed();
+                }
             }
         }
 
@@ -502,7 +510,7 @@ impl CarManager {
                 modes: self.modes.modes_mut().serialize_to_info_request(),
 
                 oem_icon: other.oem_icon,
-                oem_icon_label: Some("CatPlay".into()),
+                oem_icon_label: other.oem_icon_label,
                 oem_icon_visible: other.oem_icon_visible,
                 oem_icons: other.oem_icons,
 
@@ -609,7 +617,9 @@ impl CarManager {
             let encoded = decoded.and_then(|t| phone.media_clock().encode_remote(t).map(|t| t.0));
             hid.timestamp = encoded;
 
-            if !self.overlay.on_hid_interact() {
+            if let Some(ev) = self.hid_decoder.decode(hid)
+                && !self.overlay.on_hid_event(ev)
+            {
                 cmd.respond_ok();
                 return;
             }
@@ -660,8 +670,8 @@ impl CarManager {
                 }
 
                 let command = cmd.command().clone();
-                let command0 = cmd.command().clone();
-                ainfo!("Proxying car command {:?}", command0.clone());
+                let cmd_type = command.get_type();
+                ainfo!("Proxying car command {:?}", cmd_type);
 
                 let task = CarToIphoneCommandTask::new(phone, cmd, command);
                 peer.car_to_iphone_proxy.push_back(task);
@@ -694,9 +704,10 @@ impl CarManager {
                 self.overlay.force_keyframe();
                 cmd.respond_ok();
             }
-            Command::HidSendReport(_) => {
-                self.overlay.on_hid_interact();
-                // Generic UI interaction/clicked any button
+            Command::HidSendReport(report) => {
+                if let Some(ev) = self.hid_decoder.decode(report) {
+                    self.overlay.on_hid_event(ev);
+                }
                 cmd.respond_ok();
             }
             Command::SetNightMode(v) => {
@@ -747,6 +758,7 @@ impl Drop for CarManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catplay_carplay::msg::{Display, HidDevice};
 
     /// Subset of the features offered by the iPhone in the logs of issue #40.
     const IPHONE_OFFERED: [ControllerFeature; 5] = [

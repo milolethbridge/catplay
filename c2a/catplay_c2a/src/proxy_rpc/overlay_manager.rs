@@ -1,8 +1,9 @@
 use super::proxy_screen::ScreenProxyOp;
 use crate::{
-    proxy_rpc::OverlayPolicyDefault,
+    proxy_rpc::{HidUiEvent, OverlayPolicyDefault},
     ui::{UiRenderer, UiResult, UiState},
 };
+use catplay_carplay_rx_gadget::PhoneSelectionHandle;
 use catplay_carplay::{
     carplay_rx::AirPlayReceiverHandleRef,
     carplay_tx::TeardownGuard,
@@ -49,7 +50,14 @@ pub struct OverlayManager {
 }
 
 impl OverlayManager {
-    pub fn new(width: u32, height: u32, fps: u32, dpi: f32, persist_dir: Option<PathBuf>) -> Self {
+    pub fn new(
+        width: u32,
+        height: u32,
+        fps: u32,
+        dpi: f32,
+        persist_dir: Option<PathBuf>,
+        phone_picker: PhoneSelectionHandle,
+    ) -> Self {
         Self {
             width,
             height,
@@ -69,7 +77,7 @@ impl OverlayManager {
 
             renderer: None,
 
-            policy: OverlayPolicyDefault::new(),
+            policy: OverlayPolicyDefault::new(width, height, dpi, phone_picker),
             lazy_screen: None,
         }
     }
@@ -106,8 +114,8 @@ impl OverlayManager {
         }
     }
 
-    pub fn on_hid_interact(&mut self) -> bool {
-        self.policy.on_hid_interact()
+    pub fn on_hid_event(&mut self, event: HidUiEvent) -> bool {
+        self.policy.on_hid_event(event)
     }
 
     fn clear_render_queue(&mut self) {
@@ -216,7 +224,7 @@ impl OverlayManager {
         let overlay_next = self.policy.overlay();
 
         debug!("reconcile_overlay_next");
-        match (self.overlay_current.clone(), overlay_next.clone()) {
+        match (&self.overlay_current, &overlay_next) {
             (None, None) => {
                 // Overlay stays inactive
             }
@@ -227,16 +235,14 @@ impl OverlayManager {
             }
             (Some(old), Some(current)) if old == current => {
                 // Overlay stays the same.
-                // Consider repeating the keyframe or ticking the UI animation if needed.
-                // self.overlay_current.unwrap().tick();
             }
             (_, Some(next)) => {
                 // Something new to render
-                self.push_overlay_queue(next);
+                self.push_overlay_queue(next.clone());
             }
         }
 
-        self.overlay_current = overlay_next.clone();
+        self.overlay_current = overlay_next;
     }
 
     fn peer_state(&self) -> OverlayPeerState {
@@ -253,7 +259,7 @@ impl OverlayManager {
 
         let task = async move {
             spawn_blocking(move || {
-                let mut renderer = renderer.lock().unwrap();
+                let mut renderer = renderer.lock().unwrap_or_else(|e| e.into_inner());
                 renderer.render_and_encode_frame(next, latency, false)
             })
             .await
@@ -301,7 +307,7 @@ impl OverlayManager {
             warn!("Force keyframe: overlay frame");
             self.next_overlay_repeat = deadline_after(OVERLAY_REPEAT);
             last.pts = (Instant::now() + Duration::from_millis(75)).into();
-            let _ = a.push_frame(last.clone()).now_or_never();
+            let _ = a.push_frame(last).now_or_never();
         }
     }
 }
@@ -329,5 +335,5 @@ pub trait OverlayPolicy: EventReconciler<Error = ()> + EventSleeper {
 
     fn overlay(&mut self) -> Option<UiState>;
 
-    fn on_hid_interact(&mut self) -> bool;
+    fn on_hid_event(&mut self, event: HidUiEvent) -> bool;
 }

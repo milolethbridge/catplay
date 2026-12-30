@@ -17,7 +17,7 @@ catplay_csm = { path = "../core/catplay_csm" }
 catplay_mfi = { path = "../core/catplay_mfi" }
 
 async-trait = "0.1.89"
-tokio = { version = "1.48.0", features = ["rt", "signal"] }
+tokio = { version = "1.48.0", features = ["rt", "signal", "sync"] }
 
 log = "0.4.28"
 macaddr = "1.0.1"

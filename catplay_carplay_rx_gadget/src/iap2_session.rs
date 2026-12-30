@@ -64,13 +64,13 @@ pub struct CarPlaySessionIdentity {
 impl Default for CarPlaySessionIdentity {
     fn default() -> Self {
         Self {
-            name: "CatPlay".into(),
-            model_identifier: "CatPlay".into(),
-            manufacturer: "CatPlay".into(),
+            name: "Wireless CarPlay".into(),
+            model_identifier: "WirelessCarPlay".into(),
+            manufacturer: "Wireless CarPlay".into(),
             serial_number: "123456789".into(),
             firmware_version: "1.0".into(),
             hardware_version: "1.0".into(),
-            display_name: "CatPlay HU".into(),
+            display_name: "Wireless CarPlay".into(),
             ncm_iface: None,
             bt_mac: None,
             wifi_ssid: None,
