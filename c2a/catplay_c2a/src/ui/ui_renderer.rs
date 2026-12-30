@@ -319,7 +319,7 @@ fn test_waiting_for_connection_keyframe_cache_cycle() {
 
 #[test]
 fn export_polo_preview_screens() {
-    use crate::ui::PhoneOption;
+    use crate::ui::{PhoneOption, SwitchPhoneOption};
 
     let out_dir = std::env::var("CATPLAY_PREVIEW_DIR")
         .map(PathBuf::from)
@@ -372,5 +372,26 @@ fn export_polo_preview_screens() {
         .unwrap();
     renderer
         .export_img_to_disk(out_dir.join("04_select_phone.png"))
+        .unwrap();
+
+    renderer
+        .update(UiState::SwitchPhone {
+            devices: vec![
+                SwitchPhoneOption {
+                    mac: "AC:DF:A1:07:B0:08".into(),
+                    name: "Milo's iPhone".into(),
+                    active: true,
+                },
+                SwitchPhoneOption {
+                    mac: "AA:BB:CC:DD:EE:02".into(),
+                    name: "Lil's iPhone".into(),
+                    active: false,
+                },
+            ],
+            selected: 1,
+        })
+        .unwrap();
+    renderer
+        .export_img_to_disk(out_dir.join("05_switch_phone.png"))
         .unwrap();
 }

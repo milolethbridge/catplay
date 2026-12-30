@@ -1,6 +1,6 @@
 use super::proxy_screen::ScreenProxyOp;
 use crate::{
-    proxy_rpc::{HidUiEvent, OverlayPolicyDefault},
+    proxy_rpc::{HidUiEvent, OverlayAction, OverlayPolicyDefault},
     ui::{UiRenderer, UiResult, UiState},
 };
 use catplay_carplay_rx_gadget::PhoneSelectionHandle;
@@ -95,6 +95,7 @@ impl OverlayManager {
 
     pub fn drop_car_peer(&mut self) -> Option<TeardownGuard<ScreenTransmitProxy>> {
         self.next_overlay_repeat = Deadline::Never;
+        self.policy.close_phone_switcher();
         self.lazy_screen.take()
     }
 
@@ -116,6 +117,14 @@ impl OverlayManager {
 
     pub fn on_hid_event(&mut self, event: HidUiEvent) -> bool {
         self.policy.on_hid_event(event)
+    }
+
+    pub fn open_phone_switcher(&mut self) {
+        self.policy.open_phone_switcher();
+    }
+
+    pub fn take_action(&mut self) -> Option<OverlayAction> {
+        self.policy.take_action()
     }
 
     fn clear_render_queue(&mut self) {

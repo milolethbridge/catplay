@@ -11,7 +11,7 @@ use macaddr::MacAddr6;
 use crate::{
     carplay_rx::{
         AirPlayReceiverProfile, AirPlayReceiverSink, AirPlayReceiverSinkCallback,
-        sink::{AirPlayReceiver, AirPlayServerShared, CarPlayInviter},
+        sink::{AirPlayReceiver, AirPlayServerShared, CarPlayInviter, InvitePeerFilter},
     },
     common::AirPlayBonjourEntry,
     rtsp_session::RtspReceiver,
@@ -27,6 +27,7 @@ pub struct AirPlayServer {
     bonjour_entry: Option<BonjourEntryHandle>,
     bonjour: Option<Bonjour>,
     inviter: Option<CarPlayInviter>,
+    invite_filter: Option<InvitePeerFilter>,
 
     listener_handle: Option<TcpServer<RtspReceiver<AirPlayReceiver>>>,
     shared: AirPlayServerShared,
@@ -54,11 +55,16 @@ impl AirPlayServer {
             bonjour_entry: None,
             bonjour: None,
             inviter: None,
+            invite_filter: None,
             listener_handle: None,
             shared,
             profile,
             sink: Arc::new(move || Box::new((sink)())),
         }
+    }
+
+    pub fn set_invite_filter(&mut self, filter: InvitePeerFilter) {
+        self.invite_filter = Some(filter);
     }
 
     pub async fn bind(&mut self) -> io::Result<()> {
@@ -109,8 +115,12 @@ impl AirPlayServer {
             return true;
         }
 
-        self.inviter
-            .replace(CarPlayInviter::with_bonjour(bonjour, self.mac_addr, bonjour_entry.clone()));
+        self.inviter.replace(CarPlayInviter::with_bonjour_filtered(
+            bonjour,
+            self.mac_addr,
+            bonjour_entry.clone(),
+            self.invite_filter.clone(),
+        ));
         true
     }
 

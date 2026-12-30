@@ -5,7 +5,7 @@ use catplay_carplay::{
     clock::{MediaClockBox, NtpU64},
     events::CommandPending,
     modes::{ChangeModesResponse, ResourceTransferPriority},
-    msg::{Command, CommandType, ControllerFeature, InfoMessageResponse},
+    msg::{Command, CommandRequestUI, CommandType, ControllerFeature, InfoMessageResponse, OemIcon},
     rtsp_frame::{HttpStatus, RtspError, RtspResponse, RtspResult},
     screen::tx::ScreenTransmitProxy,
     video::Pts,
@@ -26,13 +26,17 @@ use std::{
 use crate::{
     audiov2::AudioProxyUtil,
     proxy_rpc::{
-        AltScreenManager, HidInputDecoder, ModesArbiter, TxAdapterOp, car_to_iphone_command_task::CarToIphoneCommandTask,
-        overlay_manager::OverlayManager,
+        AltScreenManager, HidInputDecoder, ModesArbiter, OverlayAction, TxAdapterOp,
+        car_to_iphone_command_task::CarToIphoneCommandTask, overlay_manager::OverlayManager,
     },
 };
-use catplay_carplay_rx_gadget::PhoneSelectionHandle;
+use catplay_carplay_rx_gadget::{PairedPhone, PhoneSelectionHandle};
 
 use super::audio_info::filter_audio_sample_rates;
+
+const ASSET_SWITCH_ICON_120: &[u8] = include_bytes!("../../assets/switch_phone_120.png");
+const ASSET_SWITCH_ICON_180: &[u8] = include_bytes!("../../assets/switch_phone_180.png");
+const ASSET_SWITCH_ICON_256: &[u8] = include_bytes!("../../assets/switch_phone_256.png");
 
 pub struct CarManager {
     // TODO dont wrap the ref with TeardownGuard...
@@ -48,6 +52,8 @@ pub struct CarManager {
     tx_closed: Option<AirPlayTransmitterSessionError>,
 
     overlay: OverlayManager,
+    phone_picker: PhoneSelectionHandle,
+    switching_phone: bool,
     hid_decoder: HidInputDecoder,
     alt_screen: AltScreenManager,
 
@@ -102,7 +108,7 @@ impl CarManager {
             screen.dpi(),
         );
         let hid_decoder = HidInputDecoder::from_hid_devices(&info.hid_devices, width, height);
-        let overlay = OverlayManager::new(width, height, fps, dpi, persist_dir, phone_picker);
+        let overlay = OverlayManager::new(width, height, fps, dpi, persist_dir, phone_picker.clone());
 
         Ok(Self {
             car_media_clock,
@@ -111,6 +117,8 @@ impl CarManager {
             iphone_features: Default::default(),
             cmd_next: None,
             overlay,
+            phone_picker,
+            switching_phone: false,
             hid_decoder,
             alt_screen: Default::default(),
             tx_closed: None,
@@ -278,11 +286,53 @@ impl CarManager {
 
         self.overlay.reconcile().await;
 
+        if let Some(action) = self.overlay.take_action() {
+            self.handle_overlay_action(action);
+        }
+
         if let Some(screen) = self.alt_screen.reconcile().await {
             self.schedule_alt_screen_teardown(screen);
         }
 
         Ok(())
+    }
+
+    fn handle_overlay_action(&mut self, action: OverlayAction) {
+        match action {
+            OverlayAction::SwitchPhone(target) => self.initiate_phone_switch(target),
+            OverlayAction::ReturnToCarUi => {
+                info!("Forwarding RequestUI to car head unit (VW Menu button)");
+                let car = self.car_state.clone();
+                let cmd = Command::RequestUI(CommandRequestUI { url: None });
+                self.tx_queue.push_back(
+                    async move {
+                        let _ = car.send_command_noresp(&cmd, Duration::from_secs(10))?.await;
+                        Ok(())
+                    }
+                    .boxed(),
+                );
+            }
+        }
+    }
+
+    fn initiate_phone_switch(&mut self, target: PairedPhone) {
+        info!("Initiating mid-session phone switch to {} ({})", target.name, target.mac);
+        let old_mac = self.phone_picker.active_peer();
+        self.phone_picker.request_switch(target.clone());
+        self.switching_phone = true;
+
+        if let Some(mac) = old_mac
+            && mac != target.mac
+        {
+            spawn(async move {
+                let _ = BluezManager::new().disconnect_peer("hci0", mac).await;
+            })
+            .detach();
+        }
+
+        if let Some(peer) = self.iphone_peer.as_ref() {
+            peer.iphone.close(RtspError::Closed);
+        }
     }
 
     pub fn flush_modes(&mut self) {
@@ -463,10 +513,11 @@ impl CarManager {
 
     pub fn on_peer_disconnect(&mut self) {
         debug!("iPhone gone?");
+        let was_switching = std::mem::take(&mut self.switching_phone);
         if let Some(peer) = self.iphone_peer.take() {
             // If iPhone happened to disconnect while we were proxying commands
-            // treat this as a hard sanity error
-            if !peer.car_to_iphone_proxy.is_empty() {
+            // treat this as a hard sanity error (unless we intentionally closed it to switch phones)
+            if !was_switching && !peer.car_to_iphone_proxy.is_empty() {
                 // TODO: this should use recover_inflight
                 // but for now there's no API to deconstruct FuturesOrdered into parts to access the tasks
                 self.sanity_error(CarManagerError::IphoneDisconnectedDuringProxy);
@@ -509,10 +560,29 @@ impl CarManager {
                 night_mode: Some(self.night_mode.into()),
                 modes: self.modes.modes_mut().serialize_to_info_request(),
 
-                oem_icon: other.oem_icon,
-                oem_icon_label: other.oem_icon_label,
-                oem_icon_visible: other.oem_icon_visible,
-                oem_icons: other.oem_icons,
+                oem_icon: Some(ASSET_SWITCH_ICON_120.to_vec().into()),
+                oem_icon_label: Some("Switch Phone".into()),
+                oem_icon_visible: true.into(),
+                oem_icons: vec![
+                    OemIcon {
+                        image_data: ASSET_SWITCH_ICON_120.to_vec().into(),
+                        width_pixels: 120,
+                        height_pixels: 120,
+                        prerendered: true.into(),
+                    },
+                    OemIcon {
+                        image_data: ASSET_SWITCH_ICON_180.to_vec().into(),
+                        width_pixels: 180,
+                        height_pixels: 180,
+                        prerendered: true.into(),
+                    },
+                    OemIcon {
+                        image_data: ASSET_SWITCH_ICON_256.to_vec().into(),
+                        width_pixels: 256,
+                        height_pixels: 256,
+                        prerendered: true.into(),
+                    },
+                ],
 
                 manufacturer: other.manufacturer,
                 model: other.model,
@@ -530,6 +600,18 @@ impl CarManager {
 
     pub fn on_iphone_command(&mut self, command: &Command, response: oneshot::Sender<RtspResponse>) {
         // Received over Wi-Fi; blocks RX RTSP thread
+
+        // Tapping our "Switch Phone" OEM app icon on the CarPlay home screen sends RequestUI
+        // with no URL. Intercept it to open our in-session Switch Phone overlay right over CarPlay
+        // (with a "VW Menu" button inside it if the driver still wants to exit to the car UI).
+        if let Command::RequestUI(req) = command
+            && req.url.is_none()
+        {
+            info!("CarPlay OEM icon ('Switch Phone') tapped -> opening in-session phone switcher");
+            self.overlay.open_phone_switcher();
+            let _ = response.send(RtspResponse::new(None, HttpStatus::Ok));
+            return;
+        }
 
         const TIMEOUT: Duration = Duration::from_secs(10);
         let command = command.clone();

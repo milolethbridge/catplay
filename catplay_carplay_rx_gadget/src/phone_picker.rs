@@ -31,6 +31,12 @@ struct Inner {
     allowed_peer: Option<MacAddr6>,
     /// User's chosen phone from the picker (consumed by the wireless connector task).
     chosen_peer: Option<PairedPhone>,
+    /// Explicit mid-session phone switch requested from the CarPlay "Switch Phone" app.
+    switch_target: Option<PairedPhone>,
+    /// Bluetooth MAC of the phone currently connected in CarPlay (if known).
+    active_peer: Option<MacAddr6>,
+    /// Cached list of paired phones from BlueZ so the in-session switcher opens instantaneously.
+    paired_cache: Vec<PairedPhone>,
     /// Peers recently seen initiating a Bluetooth connection (proves they are in range).
     seen_peers: HashMap<MacAddr6, Instant>,
     /// Monotonic version counter bumped on every status change.
@@ -61,6 +67,9 @@ impl PhoneSelectionHandle {
                 holding: false,
                 allowed_peer: None,
                 chosen_peer: None,
+                switch_target: None,
+                active_peer: None,
+                paired_cache: Vec::new(),
                 seen_peers: HashMap::new(),
                 version: 0,
             })),
@@ -131,8 +140,73 @@ impl PhoneSelectionHandle {
         self.update_state(PhoneConnectStatus::Connecting { mac, name }, false, Some(mac));
     }
 
+    pub fn allowed_peer(&self) -> Option<MacAddr6> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).allowed_peer
+    }
+
+    pub fn set_active_peer(&self, mac: Option<MacAddr6>) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).active_peer = mac;
+    }
+
+    pub fn active_peer(&self) -> Option<MacAddr6> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).active_peer
+    }
+
+    pub fn set_paired_cache(&self, devices: Vec<PairedPhone>) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).paired_cache = devices;
+    }
+
+    pub fn paired_cache(&self) -> Vec<PairedPhone> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .paired_cache
+            .clone()
+    }
+
+    /// Requests an explicit mid-session switch to `target`.
+    /// Locks `allowed_peer` to `target.mac` so the previously connected phone cannot race back in
+    /// over Bluetooth or Wi-Fi while the switch is underway.
+    pub fn request_switch(&self, target: PairedPhone) {
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.holding = false;
+            guard.allowed_peer = Some(target.mac);
+            guard.chosen_peer = None;
+            guard.switch_target = Some(target.clone());
+            guard.status = PhoneConnectStatus::Connecting {
+                mac: target.mac,
+                name: target.name,
+            };
+            guard.version += 1;
+        }
+        self.ui_notify.notify_waiters();
+        self.bt_notify.notify_waiters();
+    }
+
+    pub fn take_switch_target(&self) -> Option<PairedPhone> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .switch_target
+            .take()
+    }
+
+    pub fn has_switch_target(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .switch_target
+            .is_some()
+    }
+
     pub fn clear_for_active_session(&self) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.switch_target.is_some() {
+            // A mid-session phone switch is already queued; don't wipe its target/filter
+            // before the old AirPlay RTSP session finishes tearing down.
+            return;
+        }
         guard.holding = false;
         guard.allowed_peer = None;
         guard.chosen_peer = None;
@@ -235,5 +309,39 @@ mod tests {
             }
         );
         assert_eq!(handle.take_chosen().unwrap().mac, m2);
+    }
+
+    #[test]
+    fn request_switch_locks_allowed_peer_and_survives_active_session_clear() {
+        let handle = PhoneSelectionHandle::new();
+        let m1 = MacAddr6::from_str("AA:BB:CC:DD:EE:01").unwrap();
+        let m2 = MacAddr6::from_str("AA:BB:CC:DD:EE:02").unwrap();
+
+        handle.set_active_peer(Some(m1));
+        handle.request_switch(PairedPhone {
+            mac: m2,
+            name: "Lil's iPhone".into(),
+        });
+
+        assert!(handle.has_switch_target());
+        assert!(handle.is_peer_blocked(m1));
+        assert!(!handle.is_peer_blocked(m2));
+
+        // While old session is still winding down, clear_for_active_session must not clobber the switch
+        handle.clear_for_active_session();
+        assert!(handle.has_switch_target());
+        assert!(handle.is_peer_blocked(m1));
+        assert!(!handle.is_peer_blocked(m2));
+        assert_eq!(
+            handle.status(),
+            PhoneConnectStatus::Connecting {
+                mac: m2,
+                name: "Lil's iPhone".into()
+            }
+        );
+
+        let target = handle.take_switch_target().unwrap();
+        assert_eq!(target.mac, m2);
+        assert!(!handle.has_switch_target());
     }
 }

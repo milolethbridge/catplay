@@ -34,12 +34,27 @@ pub struct PhoneOption {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SwitchPhoneOption {
+    pub mac: String,
+    pub name: String,
+    pub active: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SwitchPhoneHit {
+    Card(usize),
+    BackToCarPlay,
+    VwMenu,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum UiState {
     Hidden,
     WaitingForConnection,
     Connecting { device: String, ticks: usize },
     Pairing { device: String, pin: String },
     SelectPhone { devices: Vec<PhoneOption>, selected: usize },
+    SwitchPhone { devices: Vec<SwitchPhoneOption>, selected: usize },
 }
 
 /// Computes the `UiRect` layout for each card on the `SelectPhone` screen.
@@ -91,6 +106,90 @@ pub fn hit_test_phone_card(count: usize, x: u32, y: u32, width: u32, height: u32
             return Some(idx);
         }
     }
+    None
+}
+
+/// Computes the `UiRect` layout for each phone card on the in-session `SwitchPhone` screen.
+/// Leaves room at the bottom for the "Back to CarPlay" and "VW Menu" action pills.
+pub fn switch_phone_card_ui_rects(count: usize) -> Vec<UiRect> {
+    let n = count.min(MAX_VISIBLE_PHONES);
+    if n == 0 {
+        return Vec::new();
+    }
+
+    let (card_h_pct, gap_pct) = match n {
+        1 => (0.175_f32, 0.0_f32),
+        2 => (0.165_f32, 0.042_f32),
+        3 => (0.135_f32, 0.028_f32),
+        _ => (0.112_f32, 0.020_f32),
+    };
+
+    let total_h = n as f32 * card_h_pct + (n.saturating_sub(1)) as f32 * gap_pct;
+    // Center vertically inside the middle band [0.22, 0.77] -> center 0.495
+    let start_y = 0.495_f32 - total_h * 0.5;
+
+    (0..n)
+        .map(|i| {
+            let cy = start_y + i as f32 * (card_h_pct + gap_pct) + card_h_pct * 0.5;
+            UiRect {
+                x: Unit::Percent(0.5),
+                y: Unit::Percent(cy),
+                w: Unit::Percent(0.78),
+                h: Unit::Percent(card_h_pct),
+                anchor: Anchor::Center,
+            }
+        })
+        .collect()
+}
+
+/// Returns `(back_to_carplay_rect, vw_menu_rect)` for the bottom action bar on `SwitchPhone`.
+pub fn switch_phone_action_rects() -> (UiRect, UiRect) {
+    let back = UiRect {
+        x: Unit::Percent(0.305),
+        y: Unit::Percent(0.875),
+        w: Unit::Percent(0.375),
+        h: Unit::Percent(0.118),
+        anchor: Anchor::Center,
+    };
+    let vw_menu = UiRect {
+        x: Unit::Percent(0.695),
+        y: Unit::Percent(0.875),
+        w: Unit::Percent(0.375),
+        h: Unit::Percent(0.118),
+        anchor: Anchor::Center,
+    };
+    (back, vw_menu)
+}
+
+/// Hit-tests `(x, y)` in screen pixel coordinates against cards and bottom action pills on `SwitchPhone`.
+pub fn hit_test_switch_phone(count: usize, x: u32, y: u32, width: u32, height: u32, dpi: f32) -> Option<SwitchPhoneHit> {
+    for (idx, ui_rect) in switch_phone_card_ui_rects(count).into_iter().enumerate() {
+        let r = resolve_rect(ui_rect, width as i32, height as i32, dpi);
+        let pad_x = 8u32;
+        let pad_y = 5u32;
+        if x >= r.x.saturating_sub(pad_x)
+            && x <= r.x.saturating_add(r.w).saturating_add(pad_x)
+            && y >= r.y.saturating_sub(pad_y)
+            && y <= r.y.saturating_add(r.h).saturating_add(pad_y)
+        {
+            return Some(SwitchPhoneHit::Card(idx));
+        }
+    }
+
+    let (back_rect, vw_rect) = switch_phone_action_rects();
+    for (ui_rect, hit) in [(back_rect, SwitchPhoneHit::BackToCarPlay), (vw_rect, SwitchPhoneHit::VwMenu)] {
+        let r = resolve_rect(ui_rect, width as i32, height as i32, dpi);
+        let pad_x = 6u32;
+        let pad_y = 8u32;
+        if x >= r.x.saturating_sub(pad_x)
+            && x <= r.x.saturating_add(r.w).saturating_add(pad_x)
+            && y >= r.y.saturating_sub(pad_y)
+            && y <= r.y.saturating_add(r.h).saturating_add(pad_y)
+        {
+            return Some(hit);
+        }
+    }
+
     None
 }
 
@@ -505,6 +604,194 @@ impl UiState {
                     font_size_pt: 11.0,
                     color: TEXT_MUTED,
                 });
+
+                ops.extend(release_font_ops());
+                ops
+            }
+
+            UiState::SwitchPhone { devices, selected } => {
+                let mut ops = base_font_ops();
+                ops.push(RenderOp::SetBackground { rgba: BG_BLACK });
+
+                // Header
+                ops.push(RenderOp::DrawText {
+                    text: "Switch Phone".into(),
+                    rect: UiRect {
+                        x: Unit::Percent(0.5),
+                        y: Unit::Percent(0.095),
+                        w: Unit::Percent(0.85),
+                        h: Unit::Dp(0.0),
+                        anchor: Anchor::Center,
+                    },
+                    align: TextAlign::Center,
+                    font_id: FONT_HEAD.into(),
+                    font_size_pt: 22.0,
+                    color: TEXT_PRIMARY,
+                });
+
+                let visible_count = devices.len().min(MAX_VISIBLE_PHONES);
+                let subtitle = if visible_count <= 1 {
+                    "Pair another phone via Bluetooth: Wireless CarPlay"
+                } else {
+                    "Tap a phone to switch, or return to CarPlay"
+                };
+                ops.push(RenderOp::DrawText {
+                    text: subtitle.into(),
+                    rect: UiRect {
+                        x: Unit::Percent(0.5),
+                        y: Unit::Percent(0.172),
+                        w: Unit::Percent(0.88),
+                        h: Unit::Dp(0.0),
+                        anchor: Anchor::Center,
+                    },
+                    align: TextAlign::Center,
+                    font_id: FONT_TEXT.into(),
+                    font_size_pt: 11.5,
+                    color: TEXT_SECONDARY,
+                });
+
+                let card_rects = switch_phone_card_ui_rects(visible_count);
+                let total_focus = visible_count + 2;
+                let selected_idx = (*selected).min(total_focus.saturating_sub(1));
+                let name_pt = match visible_count {
+                    1 | 2 => 19.0,
+                    3 => 17.0,
+                    _ => 15.5,
+                };
+
+                if visible_count == 0 {
+                    ops.push(RenderOp::DrawText {
+                        text: "No paired phones found".into(),
+                        rect: UiRect {
+                            x: Unit::Percent(0.5),
+                            y: Unit::Percent(0.495),
+                            w: Unit::Percent(0.8),
+                            h: Unit::Dp(0.0),
+                            anchor: Anchor::Center,
+                        },
+                        align: TextAlign::Center,
+                        font_id: FONT_HEAD.into(),
+                        font_size_pt: 17.0,
+                        color: TEXT_SECONDARY,
+                    });
+                }
+
+                for (idx, (dev, card_rect)) in devices.iter().take(visible_count).zip(card_rects).enumerate() {
+                    let is_sel = idx == selected_idx;
+                    let cy_pct = match card_rect.y {
+                        Unit::Percent(p) => p,
+                        _ => 0.5,
+                    };
+
+                    ops.push(RenderOp::FillRoundedRect {
+                        rect: card_rect,
+                        radius_dp: 13.0,
+                        rgba: if is_sel { CARD_BG_SELECTED } else { CARD_BG },
+                    });
+                    ops.push(RenderOp::StrokeRoundedRect {
+                        rect: card_rect,
+                        radius_dp: 13.0,
+                        thickness_dp: if is_sel { 2.2 } else { 1.4 },
+                        rgba: if is_sel { CARD_BORDER_SELECTED } else { CARD_BORDER },
+                    });
+
+                    let dot_color = if dev.active {
+                        ACCENT_ONLINE
+                    } else if is_sel {
+                        ACCENT_BLUE
+                    } else {
+                        TEXT_MUTED
+                    };
+                    ops.push(RenderOp::FillCircle {
+                        cx: Unit::Percent(0.155),
+                        cy: Unit::Percent(cy_pct),
+                        radius_dp: 5.5,
+                        rgba: dot_color,
+                    });
+
+                    ops.push(RenderOp::DrawText {
+                        text: truncate_name(&dev.name, 22),
+                        rect: UiRect {
+                            x: Unit::Percent(0.195),
+                            y: Unit::Percent(cy_pct),
+                            w: Unit::Percent(0.50),
+                            h: Unit::Dp(0.0),
+                            anchor: Anchor::CenterLeft,
+                        },
+                        align: TextAlign::Left,
+                        font_id: if is_sel { FONT_BOLD.into() } else { FONT_HEAD.into() },
+                        font_size_pt: name_pt,
+                        color: TEXT_PRIMARY,
+                    });
+
+                    if dev.active {
+                        ops.push(RenderOp::DrawText {
+                            text: "Connected".into(),
+                            rect: UiRect {
+                                x: Unit::Percent(0.855),
+                                y: Unit::Percent(cy_pct),
+                                w: Unit::Dp(0.0),
+                                h: Unit::Dp(0.0),
+                                anchor: Anchor::CenterRight,
+                            },
+                            align: TextAlign::Right,
+                            font_id: FONT_TEXT.into(),
+                            font_size_pt: 12.5,
+                            color: ACCENT_ONLINE,
+                        });
+                    } else {
+                        ops.push(RenderOp::DrawText {
+                            text: ">".into(),
+                            rect: UiRect {
+                                x: Unit::Percent(0.855),
+                                y: Unit::Percent(cy_pct),
+                                w: Unit::Dp(0.0),
+                                h: Unit::Dp(0.0),
+                                anchor: Anchor::CenterRight,
+                            },
+                            align: TextAlign::Right,
+                            font_id: FONT_HEAD.into(),
+                            font_size_pt: name_pt,
+                            color: if is_sel { ACCENT_BLUE } else { TEXT_MUTED },
+                        });
+                    }
+                }
+
+                // Bottom action pills: Back to CarPlay | VW Menu
+                let (back_rect, vw_rect) = switch_phone_action_rects();
+                let back_sel = selected_idx == visible_count;
+                let vw_sel = selected_idx == visible_count + 1;
+
+                for (rect, label, is_sel) in [
+                    (back_rect, "Back to CarPlay", back_sel),
+                    (vw_rect, "VW Menu", vw_sel),
+                ] {
+                    ops.push(RenderOp::FillRoundedRect {
+                        rect,
+                        radius_dp: 24.0,
+                        rgba: if is_sel { CARD_BG_SELECTED } else { CARD_BG },
+                    });
+                    ops.push(RenderOp::StrokeRoundedRect {
+                        rect,
+                        radius_dp: 24.0,
+                        thickness_dp: if is_sel { 2.0 } else { 1.4 },
+                        rgba: if is_sel { CARD_BORDER_SELECTED } else { CARD_BORDER },
+                    });
+                    ops.push(RenderOp::DrawText {
+                        text: label.into(),
+                        rect: UiRect {
+                            x: rect.x,
+                            y: rect.y,
+                            w: rect.w,
+                            h: Unit::Dp(0.0),
+                            anchor: Anchor::Center,
+                        },
+                        align: TextAlign::Center,
+                        font_id: if is_sel { FONT_BOLD.into() } else { FONT_HEAD.into() },
+                        font_size_pt: 14.5,
+                        color: TEXT_PRIMARY,
+                    });
+                }
 
                 ops.extend(release_font_ops());
                 ops

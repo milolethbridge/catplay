@@ -1,4 +1,4 @@
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use catplay_bonjour::{Bonjour, BonjourEntryHandle, BonjourType};
 use catplay_util::{AbortOnDropHandle, sleep, spawn};
@@ -7,6 +7,10 @@ use macaddr::MacAddr6;
 use tokio::select;
 
 use crate::ctrl::{CarPlayCtrlBonjourEntry, CarPlayCtrlClient};
+
+/// Optional predicate receiving the phone's `_carplay-ctrl` Bluetooth MAC `id` string.
+/// Return `true` to allow sending a CarPlay Wi-Fi invite to that phone.
+pub type InvitePeerFilter = Arc<dyn Fn(&str) -> bool + Send + Sync + 'static>;
 
 /// Keeps sending CarPlay invites to iPhones, until the struct is dropped.
 pub struct CarPlayInviter {
@@ -23,7 +27,16 @@ impl CarPlayInviter {
     }
 
     pub fn with_bonjour(bonjour: &Bonjour, mac_addr: MacAddr6, entry: BonjourEntryHandle) -> Self {
-        let task = spawn(Self::work(bonjour.clone(), mac_addr, entry.clone()));
+        Self::with_bonjour_filtered(bonjour, mac_addr, entry, None)
+    }
+
+    pub fn with_bonjour_filtered(
+        bonjour: &Bonjour,
+        mac_addr: MacAddr6,
+        entry: BonjourEntryHandle,
+        filter: Option<InvitePeerFilter>,
+    ) -> Self {
+        let task = spawn(Self::work(bonjour.clone(), mac_addr, entry.clone(), filter));
 
         Self {
             _bonjour: bonjour.clone(),
@@ -33,7 +46,7 @@ impl CarPlayInviter {
         }
     }
 
-    async fn work(bonjour: Bonjour, mac_addr: MacAddr6, entry: BonjourEntryHandle) {
+    async fn work(bonjour: Bonjour, mac_addr: MacAddr6, entry: BonjourEntryHandle, filter: Option<InvitePeerFilter>) {
         const TIMEOUT: Duration = Duration::from_secs(3);
         const MAX_ATTEMPTS: usize = 5;
         const RETRY_DELAY: Duration = Duration::from_millis(1000);
@@ -47,8 +60,11 @@ impl CarPlayInviter {
 
         loop {
             let b = recv.borrow().clone();
-            // Forcefully select first phone for now
-            let phone = b.iter().next();
+            let phone = b.iter().find(|(_, p)| {
+                filter
+                    .as_ref()
+                    .is_none_or(|allow| allow(&p.entry.data.id))
+            });
 
             if let Some(phone) = phone {
                 // For some reason, iPhone often loses or discards our initial Bonjour advertisement
