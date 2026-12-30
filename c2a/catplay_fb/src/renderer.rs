@@ -254,7 +254,7 @@ impl Renderer {
 
                     self.fb.set_pen_color(*color);
 
-                    let (mut pen_x, baseline_y) = match rect.anchor {
+                    let (mut pen_x, raw_y) = match rect.anchor {
                         Anchor::BaselineLeft => (rx as f32, ry as f32),
                         Anchor::BaselineCenter => (rx as f32 + rw as f32 / 2.0, ry as f32),
                         Anchor::BaselineRight => (rx as f32 + rw as f32, ry as f32),
@@ -266,16 +266,39 @@ impl Renderer {
                     match align {
                         TextAlign::Left => {}
                         TextAlign::Center => {
-                            let tw = font_renderer.measure_text_width(text);
-                            pen_x -= tw / 2.0;
+                            if let Some((min_x, _, max_x, _)) = font_renderer.measure_text_ink_bounds(text) {
+                                pen_x -= (min_x + max_x) / 2.0;
+                            } else {
+                                let tw = font_renderer.measure_text_width(text);
+                                pen_x -= tw / 2.0;
+                            }
                         }
                         TextAlign::Right => {
-                            let tw = font_renderer.measure_text_width(text);
-                            pen_x -= tw;
+                            if let Some((_, _, max_x, _)) = font_renderer.measure_text_ink_bounds(text) {
+                                pen_x -= max_x;
+                            } else {
+                                let tw = font_renderer.measure_text_width(text);
+                                pen_x -= tw;
+                            }
                         }
                     }
 
-                    let dirty = font_renderer.draw_text(&mut self.fb, pen_x, baseline_y, text);
+                    let draw_y = if matches!(rect.anchor, Anchor::Center | Anchor::CenterLeft | Anchor::CenterRight) {
+                        let ref_str = if text.chars().any(|c| c.is_alphanumeric()) {
+                            "H0"
+                        } else {
+                            text.as_str()
+                        };
+                        if let Some((_, min_y, _, max_y)) = font_renderer.measure_text_ink_bounds(ref_str) {
+                            raw_y - (min_y + max_y) / 2.0
+                        } else {
+                            raw_y
+                        }
+                    } else {
+                        raw_y
+                    };
+
+                    let dirty = font_renderer.draw_text(&mut self.fb, pen_x, draw_y, text);
                     if let Some(dirty) = dirty {
                         debug!("Text dirty: {dirty:?}");
                         self.fb.add_dirty(dirty);

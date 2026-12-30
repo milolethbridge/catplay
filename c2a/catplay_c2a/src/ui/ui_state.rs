@@ -1,12 +1,12 @@
 use catplay_fb::{Anchor, AssetType, RenderOp, TextAlign, UiRect, Unit, resolve_rect};
 use std::fmt::{Display, Formatter};
 
-const ASSET_CAT: &[u8] = include_bytes!("../../assets/cat.jpg");
+const ASSET_LOGO: &[u8] = include_bytes!("../../assets/carplay_logo.png");
 const ASSET_FONT_HEAD: &[u8] = include_bytes!("../../assets/VWHead-Regular.otf");
 const ASSET_FONT_BOLD: &[u8] = include_bytes!("../../assets/VWHead-Bold.otf");
 const ASSET_FONT_TEXT: &[u8] = include_bytes!("../../assets/VWText-Regular.ttf");
 
-const CACHE_VERSION: &str = "ui-v2-vw-cat";
+const CACHE_VERSION: &str = "ui-v3-vw-carplay";
 
 const BG_BLACK: u32 = 0x000000FF;
 const CARD_BG: u32 = 0x13161CFF;
@@ -161,19 +161,19 @@ impl UiState {
             UiState::WaitingForConnection => {
                 let mut ops = base_font_ops();
                 ops.push(RenderOp::LoadAssetConst {
-                    id: "cat",
-                    buf: ASSET_CAT,
+                    id: "logo",
+                    buf: ASSET_LOGO,
                     asset_type: AssetType::Image,
                 });
                 ops.extend_from_slice(&[
                     RenderOp::SetBackground { rgba: BG_BLACK },
                     RenderOp::BlitAsset {
-                        id: "cat".into(),
+                        id: "logo".into(),
                         rect: UiRect {
                             x: Unit::Percent(0.5),
-                            y: Unit::Percent(0.40),
-                            w: Unit::Dp(350.0),
-                            h: Unit::Dp(350.0),
+                            y: Unit::Percent(0.36),
+                            w: Unit::Dp(178.0),
+                            h: Unit::Dp(178.0),
                             anchor: Anchor::Center,
                         },
                     },
@@ -181,10 +181,10 @@ impl UiState {
                         text: "Wireless CarPlay".into(),
                         rect: UiRect {
                             x: Unit::Percent(0.5),
-                            y: Unit::Percent(0.70),
+                            y: Unit::Percent(0.65),
                             w: Unit::Percent(0.85),
                             h: Unit::Dp(0.0),
-                            anchor: Anchor::BaselineCenter,
+                            anchor: Anchor::Center,
                         },
                         align: TextAlign::Center,
                         font_id: FONT_HEAD.into(),
@@ -195,17 +195,17 @@ impl UiState {
                         text: "Ready to connect".into(),
                         rect: UiRect {
                             x: Unit::Percent(0.5),
-                            y: Unit::Percent(0.81),
+                            y: Unit::Percent(0.76),
                             w: Unit::Percent(0.85),
                             h: Unit::Dp(0.0),
-                            anchor: Anchor::BaselineCenter,
+                            anchor: Anchor::Center,
                         },
                         align: TextAlign::Center,
                         font_id: FONT_TEXT.into(),
                         font_size_pt: 13.5,
                         color: TEXT_SECONDARY,
                     },
-                    RenderOp::ReleaseAsset { id: "cat".into() },
+                    RenderOp::ReleaseAsset { id: "logo".into() },
                 ]);
                 ops.extend(release_font_ops());
                 ops
@@ -214,8 +214,8 @@ impl UiState {
             UiState::Connecting { device, ticks } => {
                 let mut ops = base_font_ops();
                 ops.push(RenderOp::LoadAssetConst {
-                    id: "cat",
-                    buf: ASSET_CAT,
+                    id: "logo",
+                    buf: ASSET_LOGO,
                     asset_type: AssetType::Image,
                 });
                 let active_dot = ticks % 3;
@@ -224,12 +224,12 @@ impl UiState {
                 ops.extend_from_slice(&[
                     RenderOp::SetBackground { rgba: BG_BLACK },
                     RenderOp::BlitAsset {
-                        id: "cat".into(),
+                        id: "logo".into(),
                         rect: UiRect {
                             x: Unit::Percent(0.5),
-                            y: Unit::Percent(0.39),
-                            w: Unit::Dp(325.0),
-                            h: Unit::Dp(325.0),
+                            y: Unit::Percent(0.35),
+                            w: Unit::Dp(164.0),
+                            h: Unit::Dp(164.0),
                             anchor: Anchor::Center,
                         },
                     },
@@ -237,10 +237,10 @@ impl UiState {
                         text: format!("Connecting to {device_label}"),
                         rect: UiRect {
                             x: Unit::Percent(0.5),
-                            y: Unit::Percent(0.69),
+                            y: Unit::Percent(0.64),
                             w: Unit::Percent(0.88),
                             h: Unit::Dp(0.0),
-                            anchor: Anchor::BaselineCenter,
+                            anchor: Anchor::Center,
                         },
                         align: TextAlign::Center,
                         font_id: FONT_HEAD.into(),
@@ -249,23 +249,23 @@ impl UiState {
                     },
                     RenderOp::FillCircle {
                         cx: Unit::Percent(0.47),
-                        cy: Unit::Percent(0.82),
+                        cy: Unit::Percent(0.76),
                         radius_dp: if active_dot == 0 { 5.5 } else { 4.2 },
                         rgba: if active_dot == 0 { DOT_ACTIVE } else { DOT_INACTIVE },
                     },
                     RenderOp::FillCircle {
                         cx: Unit::Percent(0.50),
-                        cy: Unit::Percent(0.82),
+                        cy: Unit::Percent(0.76),
                         radius_dp: if active_dot == 1 { 5.5 } else { 4.2 },
                         rgba: if active_dot == 1 { DOT_ACTIVE } else { DOT_INACTIVE },
                     },
                     RenderOp::FillCircle {
                         cx: Unit::Percent(0.53),
-                        cy: Unit::Percent(0.82),
+                        cy: Unit::Percent(0.76),
                         radius_dp: if active_dot == 2 { 5.5 } else { 4.2 },
                         rgba: if active_dot == 2 { DOT_ACTIVE } else { DOT_INACTIVE },
                     },
-                    RenderOp::ReleaseAsset { id: "cat".into() },
+                    RenderOp::ReleaseAsset { id: "logo".into() },
                 ]);
                 ops.extend(release_font_ops());
                 ops
@@ -282,10 +282,10 @@ impl UiState {
                         text: "BLUETOOTH PAIRING".into(),
                         rect: UiRect {
                             x: Unit::Percent(0.5),
-                            y: Unit::Percent(0.13),
+                            y: Unit::Percent(0.14),
                             w: Unit::Percent(0.85),
                             h: Unit::Dp(0.0),
-                            anchor: Anchor::BaselineCenter,
+                            anchor: Anchor::Center,
                         },
                         align: TextAlign::Center,
                         font_id: FONT_TEXT.into(),
@@ -296,10 +296,10 @@ impl UiState {
                         text: device_label,
                         rect: UiRect {
                             x: Unit::Percent(0.5),
-                            y: Unit::Percent(0.22),
+                            y: Unit::Percent(0.24),
                             w: Unit::Percent(0.85),
                             h: Unit::Dp(0.0),
-                            anchor: Anchor::BaselineCenter,
+                            anchor: Anchor::Center,
                         },
                         align: TextAlign::Center,
                         font_id: FONT_HEAD.into(),
@@ -334,10 +334,10 @@ impl UiState {
                         text: pin_label,
                         rect: UiRect {
                             x: Unit::Percent(0.5),
-                            y: Unit::Percent(0.474),
+                            y: Unit::Percent(0.52),
                             w: Unit::Percent(0.46),
                             h: Unit::Dp(0.0),
-                            anchor: Anchor::BaselineCenter,
+                            anchor: Anchor::Center,
                         },
                         align: TextAlign::Center,
                         font_id: FONT_BOLD.into(),
@@ -372,10 +372,10 @@ impl UiState {
                         text: "Tap screen to pair".into(),
                         rect: UiRect {
                             x: Unit::Percent(0.5),
-                            y: Unit::Percent(0.790),
+                            y: Unit::Percent(0.81),
                             w: Unit::Percent(0.44),
                             h: Unit::Dp(0.0),
-                            anchor: Anchor::BaselineCenter,
+                            anchor: Anchor::Center,
                         },
                         align: TextAlign::Center,
                         font_id: FONT_HEAD.into(),
@@ -396,10 +396,10 @@ impl UiState {
                     text: "Select a Phone".into(),
                     rect: UiRect {
                         x: Unit::Percent(0.5),
-                        y: Unit::Percent(0.085),
+                        y: Unit::Percent(0.115),
                         w: Unit::Percent(0.85),
                         h: Unit::Dp(0.0),
-                        anchor: Anchor::BaselineCenter,
+                        anchor: Anchor::Center,
                     },
                     align: TextAlign::Center,
                     font_id: FONT_HEAD.into(),
@@ -410,10 +410,10 @@ impl UiState {
                     text: "Choose which device to launch CarPlay".into(),
                     rect: UiRect {
                         x: Unit::Percent(0.5),
-                        y: Unit::Percent(0.175),
+                        y: Unit::Percent(0.195),
                         w: Unit::Percent(0.85),
                         h: Unit::Dp(0.0),
-                        anchor: Anchor::BaselineCenter,
+                        anchor: Anchor::Center,
                     },
                     align: TextAlign::Center,
                     font_id: FONT_TEXT.into(),
@@ -452,27 +452,20 @@ impl UiState {
                     // Online status dot on the left inside the card
                     ops.push(RenderOp::FillCircle {
                         cx: Unit::Percent(0.165),
-                        cy: Unit::Percent(cy_pct + 0.005),
+                        cy: Unit::Percent(cy_pct),
                         radius_dp: 5.5,
                         rgba: ACCENT_ONLINE,
                     });
 
-                    // Vertical optical centering for text (FontRenderer uses top-of-ascent as y)
-                    let text_y_offset = match visible_count {
-                        1 | 2 => 0.033,
-                        3 => 0.030,
-                        _ => 0.027,
-                    };
-
-                    // Device name (left-aligned)
+                    // Device name (left-aligned, vertically centered on card)
                     ops.push(RenderOp::DrawText {
                         text: truncate_name(&dev.name, 26),
                         rect: UiRect {
                             x: Unit::Percent(0.205),
-                            y: Unit::Percent(cy_pct - text_y_offset),
+                            y: Unit::Percent(cy_pct),
                             w: Unit::Percent(0.56),
                             h: Unit::Dp(0.0),
-                            anchor: Anchor::BaselineLeft,
+                            anchor: Anchor::CenterLeft,
                         },
                         align: TextAlign::Left,
                         font_id: if is_sel { FONT_BOLD.into() } else { FONT_HEAD.into() },
@@ -480,15 +473,15 @@ impl UiState {
                         color: TEXT_PRIMARY,
                     });
 
-                    // Right chevron indicator
+                    // Right chevron indicator (vertically centered on card)
                     ops.push(RenderOp::DrawText {
                         text: ">".into(),
                         rect: UiRect {
                             x: Unit::Percent(0.845),
-                            y: Unit::Percent(cy_pct - text_y_offset),
+                            y: Unit::Percent(cy_pct),
                             w: Unit::Dp(0.0),
                             h: Unit::Dp(0.0),
-                            anchor: Anchor::BaselineRight,
+                            anchor: Anchor::CenterRight,
                         },
                         align: TextAlign::Right,
                         font_id: FONT_HEAD.into(),
@@ -502,10 +495,10 @@ impl UiState {
                     text: "Wireless CarPlay".into(),
                     rect: UiRect {
                         x: Unit::Percent(0.5),
-                        y: Unit::Percent(0.905),
+                        y: Unit::Percent(0.925),
                         w: Unit::Percent(0.85),
                         h: Unit::Dp(0.0),
-                        anchor: Anchor::BaselineCenter,
+                        anchor: Anchor::Center,
                     },
                     align: TextAlign::Center,
                     font_id: FONT_TEXT.into(),

@@ -173,4 +173,50 @@ impl FontRenderer {
 
         w
     }
+
+    /// Returns the rendered ink bounding box `(min_x, min_y, max_x, max_y)` relative to `(x, y)`
+    /// as drawn by `draw_text(sink, x, y, text)`.
+    pub fn measure_text_ink_bounds(&mut self, text: &str) -> Option<(f32, f32, f32, f32)> {
+        if text.is_empty() {
+            return None;
+        }
+        let font = self.font.clone();
+        let font = font.as_scaled(self.scale);
+        let ascent = font.ascent();
+
+        let mut pen_x = 0.0f32;
+        let mut prev: Option<GlyphId> = None;
+        let mut bounds: Option<(f32, f32, f32, f32)> = None;
+
+        for ch in text.chars() {
+            let gid = font.glyph_id(ch);
+            if let Some(p) = prev {
+                pen_x += font.kern(p, gid);
+            }
+            let cached = match self.cache_glyph(gid) {
+                Some(g) => g,
+                None => {
+                    pen_x += font.h_advance(gid);
+                    prev = Some(gid);
+                    continue;
+                }
+            };
+            let gx0 = pen_x + cached.offset_x as f32;
+            let gy0 = ascent + cached.offset_y as f32;
+            let gx1 = gx0 + cached.width as f32;
+            let gy1 = gy0 + cached.height as f32;
+            bounds = Some(match bounds {
+                Some((min_x, min_y, max_x, max_y)) => (
+                    min_x.min(gx0),
+                    min_y.min(gy0),
+                    max_x.max(gx1),
+                    max_y.max(gy1),
+                ),
+                None => (gx0, gy0, gx1, gy1),
+            });
+            pen_x += cached.advance_x;
+            prev = Some(gid);
+        }
+        bounds
+    }
 }
