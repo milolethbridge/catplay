@@ -26,6 +26,8 @@ pub struct AirPlayReceiverHandleImpl {
     task_queue: mpsc::UnboundedSender<BoxFuture<'static, ()>>,
     iface: String,
     wireless: bool,
+    peer_device_id: Option<String>,
+    peer_name: Option<String>,
     close_pending_tx: mpsc::Sender<RtspError>,
 
     serializer: Arc<Mutex<CachingSerializer>>,
@@ -34,12 +36,15 @@ pub struct AirPlayReceiverHandleImpl {
 impl AirPlayReceiverHandleImpl {
     const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         events_rtsp: Option<RtspQueue>,
         media_clock: MediaClockProxy,
         task_queue: mpsc::UnboundedSender<BoxFuture<'static, ()>>,
         iface: &str,
         wireless: bool,
+        peer_device_id: Option<String>,
+        peer_name: Option<String>,
         close_pending_tx: mpsc::Sender<RtspError>,
     ) -> Self {
         Self {
@@ -48,6 +53,8 @@ impl AirPlayReceiverHandleImpl {
             task_queue,
             iface: iface.into(),
             wireless,
+            peer_device_id,
+            peer_name,
             close_pending_tx,
             serializer: Default::default(),
         }
@@ -147,6 +154,14 @@ impl AirPlayReceiverHandle for AirPlayReceiverHandleImpl {
 
     fn is_wireless(&self) -> bool {
         self.wireless
+    }
+
+    fn peer_device_id(&self) -> Option<&str> {
+        self.peer_device_id.as_deref()
+    }
+
+    fn peer_name(&self) -> Option<&str> {
+        self.peer_name.as_deref()
     }
 
     async fn change_resource_mode(&self, resource: Resource) -> RtspResult<AirPlayModeState> {

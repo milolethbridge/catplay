@@ -42,6 +42,10 @@ use crate::{
     screen::rx::ScreenReceiverSession,
 };
 
+/// Optional predicate receiving `(device_id, name)` from an incoming AirPlay `InitialSetup`.
+/// Return `true` to accept the session, or `false` to reject it with `453 NotEnoughBandwidth`.
+pub type SessionPeerFilter = Arc<dyn Fn(&str, &str) -> bool + Send + Sync + 'static>;
+
 #[derive(Default, PartialEq, Debug)]
 enum AirPlayReceiverState {
     #[default]
@@ -84,6 +88,7 @@ pub struct AirPlayReceiver {
 
     shared: AirPlayServerShared,
     pub lock: Option<AirPlaySessionGuard>,
+    session_filter: Option<SessionPeerFilter>,
 
     pub homekit: HomekitStorageRef,
     pub pairing: PairingHelperRx,
@@ -229,6 +234,7 @@ impl AirPlayReceiver {
 
             shared,
             lock: None,
+            session_filter: None,
 
             homekit,
             pairing,
@@ -248,6 +254,10 @@ impl AirPlayReceiver {
             serializer: CachingSerializer::default(),
             start: Instant::now(),
         }
+    }
+
+    pub fn set_session_filter(&mut self, filter: SessionPeerFilter) {
+        self.session_filter = Some(filter);
     }
 
     async fn reconcile_event_loop(&mut self) -> RtspResult<()> {
@@ -798,7 +808,20 @@ impl AirPlayReceiver {
         self.stream_encryption = AirPlayStreamEncryption::Unconfigured;
 
         let data: InitialSetup = req.get_plist()?;
-        debug!("Initial Setup: {data:?}");
+        info!(
+            "AirPlay InitialSetup from '{}' (deviceID={}, mac={})",
+            data.name, data.device_id, data.mac_address
+        );
+
+        if let Some(ref filter) = self.session_filter
+            && !filter(&data.device_id, &data.name)
+        {
+            warn!(
+                "Rejecting incoming AirPlay InitialSetup from '{}' ({}) due to active phone filter",
+                data.name, data.device_id
+            );
+            return Err(RtspError::Code(HttpStatus::NotEnoughBandwidth));
+        }
 
         if let Some(et) = data.et {
             // Fun fact about mirroring: iOS enforces FairPlay, but if you add HomeKit pairing to the mix...
@@ -884,6 +907,8 @@ impl AirPlayReceiver {
             self.task_queue_tx.clone(),
             &self.iface,
             self.wireless,
+            (!data.device_id.is_empty()).then(|| data.device_id.clone()),
+            (!data.name.is_empty()).then(|| data.name.clone()),
             self.close_pending_tx.clone(),
         ));
 

@@ -105,6 +105,16 @@ pub trait AirPlayReceiverHandle: Send + Sync {
     /// True if wireless session, false if USB session.
     fn is_wireless(&self) -> bool;
 
+    /// Peer device ID reported in AirPlay `InitialSetup` (typically Bluetooth MAC), if known.
+    fn peer_device_id(&self) -> Option<&str> {
+        None
+    }
+
+    /// Peer display name reported in AirPlay `InitialSetup` (e.g. "Milo's iPhone"), if known.
+    fn peer_name(&self) -> Option<&str> {
+        None
+    }
+
     async fn change_modes(&self, modes: ChangeModes) -> RtspResult<AirPlayModeState>;
 
     async fn change_resource_mode(&self, resource: Resource) -> RtspResult<AirPlayModeState>;

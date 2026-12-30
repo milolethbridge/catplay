@@ -18,7 +18,7 @@ use catplay_util::{
 use log::{debug, error, info, trace, warn};
 use macaddr::MacAddr6;
 
-use crate::{CarPlayServerSession, CarPlaySessionIdentity, PairedPhone, PhoneSelectionHandle};
+use crate::{CarPlayServerSession, CarPlaySessionIdentity, PairedPhone, PhoneSelectionHandle, parse_peer_mac};
 
 const MAC_HEALTHCHECK_INTERVAL: Duration = Duration::from_secs(2);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(2200);
@@ -250,23 +250,6 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
     }
 }
 
-/// Parses a Bonjour `_carplay-ctrl` `id` TXT value into a `MacAddr6`.
-/// Accepts colon-separated (`AA:BB:CC:DD:EE:FF`), hyphen-separated, or 12 raw hex digits.
-fn parse_bonjour_mac(id: &str) -> Result<MacAddr6, ()> {
-    let trimmed = id.trim();
-    if let Ok(mac) = trimmed.parse::<MacAddr6>() {
-        return Ok(mac);
-    }
-    if trimmed.len() == 12 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let mut bytes = [0u8; 6];
-        for i in 0..6 {
-            bytes[i] = u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16).map_err(|_| ())?;
-        }
-        return Ok(MacAddr6::from(bytes));
-    }
-    Err(())
-}
-
 /// Orders paired devices with `last_peer` first, then alphabetically by name.
 fn sort_paired_devices(mut devices: Vec<PairedDevice>, last_peer: Option<MacAddr6>) -> Vec<PairedDevice> {
     devices.sort_by(|a, b| {
@@ -312,7 +295,16 @@ async fn run_phone_connector(hci: String, last_peer: Option<MacAddr6>, picker: P
             }
 
             if invite_peer_with_timeout(&hci, target.mac, Duration::from_secs(25)).await {
-                return;
+                // Wait for the AirPlay Wi-Fi session to come up (CarPlayWirelessGadget aborts this
+                // task as soon as the session is active). If Wi-Fi handoff stalls, fall back cleanly
+                // rather than leaving `allowed_peer` locked forever.
+                sleep(Duration::from_secs(25)).await;
+                warn!(
+                    "Requested switch target {} ({}) accepted BT invite but did not establish Wi-Fi CarPlay; falling back to discovery",
+                    target.name, target.mac
+                );
+                picker.set_idle();
+                continue;
             }
             warn!(
                 "Requested switch target {} ({}) did not connect within timeout; falling back to discovery",
@@ -406,7 +398,14 @@ async fn run_phone_connector(hci: String, last_peer: Option<MacAddr6>, picker: P
                         );
                         picker.set_connecting(only.mac, only.name.clone());
                         if invite_peer_with_timeout(&hci, only.mac, Duration::from_secs(20)).await {
-                            return;
+                            // Wait for AirPlay Wi-Fi session (aborted automatically once live).
+                            sleep(Duration::from_secs(25)).await;
+                            warn!(
+                                "Auto-connected phone {} ({}) accepted BT invite but did not establish Wi-Fi CarPlay; re-probing",
+                                only.name, only.mac
+                            );
+                            picker.set_idle();
+                            continue;
                         }
                         // Phone went out of range or failed; re-probe on next iteration
                     }
@@ -437,7 +436,14 @@ async fn run_phone_connector(hci: String, last_peer: Option<MacAddr6>, picker: P
                         }
 
                         if invite_peer_with_timeout(&hci, chosen.mac, Duration::from_secs(25)).await {
-                            return;
+                            // Wait for AirPlay Wi-Fi session (aborted automatically once live).
+                            sleep(Duration::from_secs(25)).await;
+                            warn!(
+                                "Selected phone {} ({}) accepted BT invite but did not establish Wi-Fi CarPlay; returning to probe",
+                                chosen.name, chosen.mac
+                            );
+                            picker.set_idle();
+                            continue;
                         }
                         warn!(
                             "Selected phone {} ({}) did not complete connect; returning to probe",
@@ -640,11 +646,7 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                 let picker_for_bt = self.phone_picker.clone();
                 mgr.set_peer_filter(Arc::new(move |peer| {
                     picker_for_bt.note_peer_seen(peer);
-                    let allowed = !picker_for_bt.is_peer_blocked(peer);
-                    if allowed {
-                        picker_for_bt.set_active_peer(Some(peer));
-                    }
-                    allowed
+                    !picker_for_bt.is_peer_blocked(peer)
                 }));
                 mgr.start()
                     .await
@@ -740,11 +742,15 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                 );
                 let picker_for_invite = self.phone_picker.clone();
                 server.set_invite_filter(Arc::new(move |id| {
-                    if let Ok(peer_mac) = parse_bonjour_mac(id) {
+                    if let Some(peer_mac) = parse_peer_mac(id) {
                         !picker_for_invite.is_peer_blocked(peer_mac)
                     } else {
                         !picker_for_invite.is_holding() && picker_for_invite.allowed_peer().is_none()
                     }
+                }));
+                let picker_for_session = self.phone_picker.clone();
+                server.set_session_filter(Arc::new(move |device_id, name| {
+                    !picker_for_session.is_airplay_peer_blocked(device_id, name)
                 }));
 
                 self.last_mac.replace(*mac);
@@ -779,7 +785,9 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                 }
             }
             LocalState::Inviting {} => {
-                if self.find_active_session().is_some() {
+                if let Some(session) = self.find_active_session() {
+                    self.phone_picker
+                        .clear_for_active_session(session.peer_device_id(), session.peer_name());
                     return LocalState::Receiving.into();
                 }
 
@@ -800,16 +808,15 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                 };
                 server.stop_inviting();
 
-                let session_active = self.find_active_session().is_some();
+                let active_session = self.find_active_session();
+                let session_active = active_session.is_some();
 
-                if _status == &LocalState::Receiving && session_active {
+                if _status == &LocalState::Receiving
+                    && let Some(ref session) = active_session
+                {
                     self.last_bt_peer_task.take(); // Stop connector task while CarPlay is live
-                    if self.phone_picker.active_peer().is_none()
-                        && let Some(last) = self.get_bt_last_connect().or(self.last_bt_peer)
-                    {
-                        self.phone_picker.set_active_peer(Some(last));
-                    }
-                    self.phone_picker.clear_for_active_session();
+                    self.phone_picker
+                        .clear_for_active_session(session.peer_device_id(), session.peer_name());
                 }
 
                 // The session just ended (e.g. phone Wi-Fi dropped or user tapped Switch Phone).
@@ -819,7 +826,7 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                     && !session_active
                     && let Some(mac) = self.last_mac
                 {
-                    self.phone_picker.set_active_peer(None);
+                    self.phone_picker.clear_active_session();
                     let peer_mac = self.get_bt_last_connect().or(self.last_bt_peer);
                     info!("Session ended, restarting phone discovery/reconnect (last={peer_mac:?})");
                     return LocalState::StartingLastConnect {

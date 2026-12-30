@@ -11,7 +11,7 @@ use macaddr::MacAddr6;
 use crate::{
     carplay_rx::{
         AirPlayReceiverProfile, AirPlayReceiverSink, AirPlayReceiverSinkCallback,
-        sink::{AirPlayReceiver, AirPlayServerShared, CarPlayInviter, InvitePeerFilter},
+        sink::{AirPlayReceiver, AirPlayServerShared, CarPlayInviter, InvitePeerFilter, SessionPeerFilter},
     },
     common::AirPlayBonjourEntry,
     rtsp_session::RtspReceiver,
@@ -28,6 +28,7 @@ pub struct AirPlayServer {
     bonjour: Option<Bonjour>,
     inviter: Option<CarPlayInviter>,
     invite_filter: Option<InvitePeerFilter>,
+    session_filter: Option<SessionPeerFilter>,
 
     listener_handle: Option<TcpServer<RtspReceiver<AirPlayReceiver>>>,
     shared: AirPlayServerShared,
@@ -56,6 +57,7 @@ impl AirPlayServer {
             bonjour: None,
             inviter: None,
             invite_filter: None,
+            session_filter: None,
             listener_handle: None,
             shared,
             profile,
@@ -67,11 +69,16 @@ impl AirPlayServer {
         self.invite_filter = Some(filter);
     }
 
+    pub fn set_session_filter(&mut self, filter: SessionPeerFilter) {
+        self.session_filter = Some(filter);
+    }
+
     pub async fn bind(&mut self) -> io::Result<()> {
         debug!("Bind called with addr {}:{}", self.iface, self.port);
         let homekit = self.homekit.clone();
         let mfi = self.mfi.clone();
         let shared = self.shared.clone();
+        let session_filter = self.session_filter.clone();
 
         let callback = self.sink.clone();
         let iface = self.iface.clone();
@@ -82,7 +89,10 @@ impl AirPlayServer {
             debug!("Accepted connection from peer {peer:?}");
             let sink = (callback)();
 
-            let session = AirPlayReceiver::new(&iface, mac_addr, homekit.clone(), mfi.clone(), shared.clone(), sink, profile);
+            let mut session = AirPlayReceiver::new(&iface, mac_addr, homekit.clone(), mfi.clone(), shared.clone(), sink, profile);
+            if let Some(ref filter) = session_filter {
+                session.set_session_filter(filter.clone());
+            }
 
             RtspReceiver::new(session)
         })?;

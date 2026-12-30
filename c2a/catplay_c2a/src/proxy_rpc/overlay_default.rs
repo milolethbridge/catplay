@@ -379,10 +379,10 @@ impl EventReconciler for OverlayPolicyDefault {
         {
             self.switcher_refresh = None;
             if !fresh.is_empty() {
+                self.phone_picker.set_paired_cache(fresh.clone());
                 let active_mac = self.phone_picker.active_peer();
                 let was_empty = self.switcher_devices.is_empty();
                 Self::sort_switcher_devices(&mut fresh, active_mac);
-                self.phone_picker.set_paired_cache(fresh.clone());
                 self.switcher_devices = fresh;
                 if was_empty {
                     self.switcher_selected = Self::default_switcher_focus(&self.switcher_devices, active_mac);

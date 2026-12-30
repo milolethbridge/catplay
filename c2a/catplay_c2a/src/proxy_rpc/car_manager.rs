@@ -494,6 +494,9 @@ impl CarManager {
     pub fn on_peer_connected(&mut self, handle: AirPlayReceiverHandleRef) {
         debug!("iPhone: peer");
 
+        self.phone_picker
+            .clear_for_active_session(handle.peer_device_id(), handle.peer_name());
+
         self.iphone_peer.replace(IphonePeer {
             car_to_iphone_proxy: Default::default(),
             iphone: handle.clone(),
@@ -527,6 +530,7 @@ impl CarManager {
         }
         self.overlay.set_iphone_peer_screen(None);
         self.overlay.set_iphone_peer(None);
+        self.phone_picker.clear_active_session();
 
         if let Some(screen) = self.alt_screen.reset() {
             self.schedule_alt_screen_teardown(screen);
@@ -620,6 +624,11 @@ impl CarManager {
         let proxy = match command.get_type() {
             CommandType::DuckAudio | CommandType::UnduckAudio | CommandType::HidSetInputMode | CommandType::RequestUI => true,
             CommandType::DisableBluetooth => {
+                if let Command::DisableBluetooth(ref cmd) = command
+                    && let Ok(id) = MacAddr6::from_str(&cmd.device_id)
+                {
+                    self.phone_picker.confirm_active_bt_mac(id);
+                }
                 let command = command.clone();
                 let task = spawn(async move {
                     let Command::DisableBluetooth(cmd) = command else {
