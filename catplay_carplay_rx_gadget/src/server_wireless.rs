@@ -9,7 +9,7 @@ use catplay_carplay::carplay_rx::{
     sink::{AirPlayServer, AirPlayServerShared},
 };
 use catplay_hap::HomekitStorageRef;
-use catplay_iap2_bt::{BluetoothError, BluetoothManager, PairedDevice};
+use catplay_iap2_bt::{BluetoothError, BluetoothManager, PairedDevice, PeerProbeResult};
 use catplay_iap2_usb::{GadgetError, NcmHelper};
 use catplay_mfi::MfiDeficeRef;
 use catplay_util::{
@@ -21,8 +21,56 @@ use macaddr::MacAddr6;
 use crate::{CarPlayServerSession, CarPlaySessionIdentity, PairedPhone, PhoneConnectStatus, PhoneSelectionHandle, parse_peer_mac};
 
 const MAC_HEALTHCHECK_INTERVAL: Duration = Duration::from_secs(2);
-const PROBE_TIMEOUT: Duration = Duration::from_millis(2200);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(5500);
 const SEEN_RECENTLY_WINDOW: Duration = Duration::from_secs(30);
+/// Default minimum BR/EDR RSSI (in dBm) required for a reachable phone to be treated as
+/// inside the car rather than inside a nearby house. Overridable via `picker_min_rssi=<dBm>`
+/// in `/persist/config.txt`.
+const DEFAULT_PICKER_MIN_RSSI: i8 = -68;
+const PERSIST_CONFIG_PATH: &str = "/persist/config.txt";
+
+fn parse_picker_min_rssi(contents: &str) -> Option<i8> {
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(val) = line.strip_prefix("picker_min_rssi=") {
+            if let Ok(parsed) = val.trim().parse::<i8>() {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
+fn read_picker_min_rssi() -> i8 {
+    fs::read_to_string(PERSIST_CONFIG_PATH)
+        .ok()
+        .as_deref()
+        .and_then(parse_picker_min_rssi)
+        .unwrap_or(DEFAULT_PICKER_MIN_RSSI)
+}
+
+/// Filters reachable phones for the startup picker using a minimum RSSI threshold (in dBm).
+///
+/// - Phones with `rssi >= min_rssi` (or unknown `rssi = None`) are considered inside the car.
+/// - If at least one phone passes the threshold, only those nearby phones are returned,
+///   so a weaker phone inside the house does not trigger the picker on a solo drive.
+/// - If no reachable phone passes the threshold (e.g. phone buried in a bag in the boot),
+///   fall back to all reachable phones so we never refuse a reachable phone.
+fn filter_nearby_phones(probed: &[(PairedPhone, Option<i8>)], min_rssi: i8) -> Vec<PairedPhone> {
+    let nearby: Vec<PairedPhone> = probed
+        .iter()
+        .filter(|(_, rssi)| rssi.is_none_or(|r| r >= min_rssi))
+        .map(|(phone, _)| phone.clone())
+        .collect();
+    if !nearby.is_empty() {
+        nearby
+    } else {
+        probed.iter().map(|(phone, _)| phone.clone()).collect()
+    }
+}
 
 /// CarPlay HeadUnit (Wireless)
 pub struct CarPlayWirelessGadget<T: AirPlayReceiverSink> {
@@ -447,21 +495,45 @@ async fn run_phone_connector(hci: String, last_peer: Option<MacAddr6>, picker: P
                 // so a second phone in range doesn't get skipped by a race.
                 picker.set_probing_hold(true);
 
-                let mut in_range: Vec<PairedPhone> = Vec::new();
+                let min_rssi = read_picker_min_rssi();
+                let mut probed: Vec<(PairedPhone, Option<i8>)> = Vec::new();
                 for dev in &paired {
-                    let reachable = dev.connected
-                        || picker.was_seen_recently(dev.mac, SEEN_RECENTLY_WINDOW)
-                        || BluetoothManager::probe_device_in_range(dev.mac, PROBE_TIMEOUT).await;
+                    let result = if dev.connected {
+                        let rssi = BluetoothManager::read_peer_rssi(&hci, dev.mac).await;
+                        PeerProbeResult { reachable: true, rssi }
+                    } else {
+                        let res = BluetoothManager::probe_device_in_range(&hci, dev.mac, PROBE_TIMEOUT).await;
+                        if res.reachable {
+                            res
+                        } else if picker.was_seen_recently(dev.mac, SEEN_RECENTLY_WINDOW) {
+                            let rssi = BluetoothManager::read_peer_rssi(&hci, dev.mac).await;
+                            PeerProbeResult { reachable: true, rssi }
+                        } else {
+                            res
+                        }
+                    };
                     info!(
-                        "Paired phone {} ({}): in_range={}",
-                        dev.name, dev.mac, reachable
+                        "Paired phone {} ({}): in_range={} rssi={:?} (min_rssi={})",
+                        dev.name, dev.mac, result.reachable, result.rssi, min_rssi
                     );
-                    if reachable {
-                        in_range.push(PairedPhone {
-                            mac: dev.mac,
-                            name: dev.name.clone(),
-                        });
+                    if result.reachable {
+                        probed.push((
+                            PairedPhone {
+                                mac: dev.mac,
+                                name: dev.name.clone(),
+                            },
+                            result.rssi,
+                        ));
                     }
+                }
+                let in_range = filter_nearby_phones(&probed, min_rssi);
+                if in_range.len() < probed.len() {
+                    info!(
+                        "Filtered {} weak phone(s) below {} dBm; {} nearby",
+                        probed.len() - in_range.len(),
+                        min_rssi,
+                        in_range.len()
+                    );
                 }
 
                 match in_range.len() {
@@ -902,5 +974,55 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn phone(mac: [u8; 6], name: &str) -> PairedPhone {
+        PairedPhone {
+            mac: MacAddr6::from(mac),
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn filter_nearby_drops_weak_house_phone() {
+        let milo = phone([0xAC, 0xDF, 0xA1, 0x07, 0xB0, 0x08], "Milo");
+        let lily = phone([0x68, 0xEF, 0xDC, 0xE2, 0x22, 0x4E], "Lily");
+        let res = filter_nearby_phones(&[(milo.clone(), Some(-45)), (lily, Some(-78))], -68);
+        assert_eq!(res, vec![milo]);
+    }
+
+    #[test]
+    fn filter_nearby_keeps_both_when_both_in_car() {
+        let milo = phone([0xAC, 0xDF, 0xA1, 0x07, 0xB0, 0x08], "Milo");
+        let lily = phone([0x68, 0xEF, 0xDC, 0xE2, 0x22, 0x4E], "Lily");
+        let res = filter_nearby_phones(&[(milo.clone(), Some(-48)), (lily.clone(), Some(-56))], -68);
+        assert_eq!(res, vec![milo, lily]);
+    }
+
+    #[test]
+    fn filter_nearby_falls_back_when_all_below_threshold() {
+        let milo = phone([0xAC, 0xDF, 0xA1, 0x07, 0xB0, 0x08], "Milo");
+        let res = filter_nearby_phones(&[(milo.clone(), Some(-75))], -68);
+        assert_eq!(res, vec![milo]);
+    }
+
+    #[test]
+    fn filter_nearby_fails_open_when_rssi_unknown() {
+        let milo = phone([0xAC, 0xDF, 0xA1, 0x07, 0xB0, 0x08], "Milo");
+        let lily = phone([0x68, 0xEF, 0xDC, 0xE2, 0x22, 0x4E], "Lily");
+        let res = filter_nearby_phones(&[(milo.clone(), Some(-45)), (lily.clone(), None)], -68);
+        assert_eq!(res, vec![milo, lily]);
+    }
+
+    #[test]
+    fn parse_picker_min_rssi_reads_override() {
+        let cfg = "wifi_name=Wireless CarPlay\n# picker_min_rssi=-50\npicker_min_rssi=-62\n";
+        assert_eq!(parse_picker_min_rssi(cfg), Some(-62));
+        assert_eq!(parse_picker_min_rssi("wifi_name=Wireless CarPlay\n"), None);
     }
 }

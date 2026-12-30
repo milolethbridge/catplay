@@ -30,6 +30,12 @@ pub struct PairedDevice {
     pub connected: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerProbeResult {
+    pub reachable: bool,
+    pub rssi: Option<i8>,
+}
+
 struct DbusConnection {
     conn: Arc<SyncConnection>,
     resource_task: AbortOnDropHandle<()>,
@@ -518,11 +524,35 @@ impl BluezManager {
 
     /// Probes whether a paired Classic Bluetooth device (such as an iPhone) is currently
     /// in range by attempting a lightweight non-blocking L2CAP SDP (PSM 0x0001) connect.
-    /// Does not open iAP2 or trigger CarPlay.
-    pub async fn probe_device_in_range(mac: MacAddr6, timeout: Duration) -> bool {
-        spawn_blocking(move || probe_l2cap_sdp_blocking(mac, timeout))
+    /// Does not open iAP2 or trigger CarPlay. If reachable, also queries live ACL RSSI (dBm)
+    /// before closing the probe socket.
+    pub async fn probe_device_in_range(adapter: &str, mac: MacAddr6, timeout: Duration) -> PeerProbeResult {
+        let hci_index = crate::parse_hci_index(adapter);
+        spawn_blocking(move || probe_l2cap_sdp_blocking(hci_index, mac, timeout))
             .await
-            .unwrap_or(false)
+            .unwrap_or(PeerProbeResult {
+                reachable: false,
+                rssi: None,
+            })
+    }
+
+    /// Queries the live BR/EDR connection RSSI (in dBm) for an already-connected peer.
+    pub async fn read_peer_rssi(adapter: &str, mac: MacAddr6) -> Option<i8> {
+        let hci_index = crate::parse_hci_index(adapter);
+        spawn_blocking(move || read_conn_rssi_blocking(hci_index, mac))
+            .await
+            .ok()
+            .flatten()
+    }
+}
+
+fn read_conn_rssi_blocking(hci_index: u16, mac: MacAddr6) -> Option<i8> {
+    match crate::HciSocket::new(hci_index).and_then(|s| s.get_conn_rssi(mac)) {
+        Ok(rssi) => rssi,
+        Err(err) => {
+            debug!("MGMT GetConnInfo failed for {mac} on hci{hci_index}: {err}");
+            None
+        }
     }
 }
 
@@ -535,7 +565,7 @@ struct SockAddrL2 {
     l2_bdaddr_type: u8,
 }
 
-fn probe_l2cap_sdp_blocking(mac: MacAddr6, timeout: Duration) -> bool {
+fn probe_l2cap_sdp_blocking(hci_index: u16, mac: MacAddr6, timeout: Duration) -> PeerProbeResult {
     const BTPROTO_L2CAP: libc::c_int = 0;
     const L2CAP_PSM_SDP: u16 = 0x0001;
 
@@ -548,7 +578,10 @@ fn probe_l2cap_sdp_blocking(mac: MacAddr6, timeout: Duration) -> bool {
     };
     if fd < 0 {
         debug!("L2CAP probe socket() failed for {mac}: {}", std::io::Error::last_os_error());
-        return false;
+        return PeerProbeResult {
+            reachable: false,
+            rssi: None,
+        };
     }
 
     let bytes = mac.as_bytes();
@@ -602,9 +635,15 @@ fn probe_l2cap_sdp_blocking(mac: MacAddr6, timeout: Duration) -> bool {
         }
     };
 
+    let rssi = if reachable {
+        read_conn_rssi_blocking(hci_index, mac)
+    } else {
+        None
+    };
+
     unsafe {
         libc::close(fd);
     }
-    debug!("L2CAP SDP reachability probe for {mac}: reachable={reachable}");
-    reachable
+    debug!("L2CAP SDP reachability probe for {mac}: reachable={reachable} rssi={rssi:?}");
+    PeerProbeResult { reachable, rssi }
 }

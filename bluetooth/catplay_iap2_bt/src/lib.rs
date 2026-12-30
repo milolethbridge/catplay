@@ -2,7 +2,7 @@ use std::{io, str::FromStr};
 use std::{net::TcpStream, sync::Mutex};
 use std::{sync::Arc, time::Duration};
 
-pub use catplay_bt::PairedDevice;
+pub use catplay_bt::{PairedDevice, PeerProbeResult};
 use catplay_bt::{BluezError, BluezManager, CARPLAY_EIR_ACCESSORY, CARPLAY_EIR_PHONE, CARPLAY_HCI_CLASS_ACCESSORY_MGMT_BYTES, HciSocket};
 use catplay_iap2_client::{
     CsmRemote, CsmSession, CsmSessionCallback,
@@ -95,9 +95,15 @@ impl BluetoothManager {
         Ok(bluez.list_paired_devices(adapter).await?)
     }
 
-    /// Probes whether a paired Bluetooth device is currently in range without launching CarPlay.
-    pub async fn probe_device_in_range(mac: MacAddr6, timeout: Duration) -> bool {
-        BluezManager::probe_device_in_range(mac, timeout).await
+    /// Probes whether a paired Bluetooth device is currently in range without launching CarPlay,
+    /// returning reachability and live ACL RSSI (in dBm) when available.
+    pub async fn probe_device_in_range(adapter: &str, mac: MacAddr6, timeout: Duration) -> PeerProbeResult {
+        BluezManager::probe_device_in_range(adapter, mac, timeout).await
+    }
+
+    /// Queries the live BR/EDR connection RSSI (in dBm) for an already-connected peer.
+    pub async fn read_peer_rssi(adapter: &str, mac: MacAddr6) -> Option<i8> {
+        BluezManager::read_peer_rssi(adapter, mac).await
     }
 
     /// Disconnects a Bluetooth peer from `adapter`.
