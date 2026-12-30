@@ -37,9 +37,9 @@ plist_struct! {
         #[plist(default)]
         pub extended_features: Vec<ExtendedFeature>,
         pub features: AirPlayFeature,
-        #[plist(default)]
+        #[plist(default, deserialize_with = "deserialize_flex_string")]
         pub firmware_revision: String,
-        #[plist(default)]
+        #[plist(default, deserialize_with = "deserialize_flex_string")]
         pub hardware_revision: String,
         #[plist(default)]
         pub hid_devices: Vec<HidDevice>,
@@ -89,6 +89,19 @@ plist_struct! {
         pub width_pixels: u32,
         pub prerendered: FlexBool
     }
+}
+
+fn deserialize_flex_string(input: Input<'_>) -> Result<String, Error> {
+    if let Ok(s) = input.decode::<String>() {
+        return Ok(s);
+    }
+    if let Ok(n) = input.decode::<i64>() {
+        return Ok(n.to_string());
+    }
+    if let Ok(n) = input.decode::<u64>() {
+        return Ok(n.to_string());
+    }
+    input.decode::<f64>().map(|n| n.to_string())
 }
 
 fn deserialize_audio_stream_type(input: Input<'_>) -> Result<StreamType, Error> {
@@ -504,6 +517,64 @@ mod display_tests {
         ] {
             assert!(display_entry.get(key).is_none(), "unexpected key {key}");
         }
+    }
+
+    #[test]
+    fn vw_delphi_mib2_integer_firmware_revision() {
+        let s = |k: &str| k.to_string();
+        let info = Value::Dictionary(Dictionary::from_iter([
+            (s("oemIconVisible"), Value::from(true)),
+            (s("modes"), Value::Dictionary(Dictionary::from_iter([
+                (s("appStates"), Value::Array(vec![
+                    Value::Dictionary(Dictionary::from_iter([(s("state"), Value::from(false)), (s("appStateID"), Value::from(2i64))])),
+                    Value::Dictionary(Dictionary::from_iter([(s("appStateID"), Value::from(1i64)), (s("speechMode"), Value::from(-1i64))])),
+                    Value::Dictionary(Dictionary::from_iter([(s("state"), Value::from(false)), (s("appStateID"), Value::from(3i64))])),
+                ])),
+                (s("resources"), Value::Array(vec![
+                    Value::Dictionary(Dictionary::from_iter([(s("transferPriority"), Value::from(500i64)), (s("takeConstraint"), Value::from(100i64)), (s("resourceID"), Value::from(1i64)), (s("transferType"), Value::from(1i64)), (s("borrowConstraint"), Value::from(100i64))])),
+                    Value::Dictionary(Dictionary::from_iter([(s("transferPriority"), Value::from(500i64)), (s("takeConstraint"), Value::from(100i64)), (s("resourceID"), Value::from(2i64)), (s("transferType"), Value::from(1i64)), (s("borrowConstraint"), Value::from(100i64))])),
+                ])),
+            ]))),
+            (s("manufacturer"), Value::from("VWAG_VOLKSWAGEN")),
+            (s("features"), Value::from(5440277376u64)),
+            (s("model"), Value::from("Golf")),
+            (s("oemIconLabel"), Value::from("Volkswagen")),
+            (s("statusFlags"), Value::from(4u64)),
+            (s("deviceID"), Value::from("28:19:72:35:23:17")),
+            (s("bluetoothIDs"), Value::Array(vec![Value::from("30:c3:d9:c6:4b:32")])),
+            (s("name"), Value::from("CarPlay")),
+            (s("displays"), Value::Array(vec![
+                Value::Dictionary(Dictionary::from_iter([
+                    (s("widthPixels"), Value::from(800u64)),
+                    (s("features"), Value::from(10u64)),
+                    (s("heightPhysical"), Value::from(104u64)),
+                    (s("heightPixels"), Value::from(480u64)),
+                    (s("maxFPS"), Value::from(30u64)),
+                    (s("uuid"), Value::from("e5f7a68d-7b0f-4305-984b-974f677a150b")),
+                    (s("widthPhysical"), Value::from(174u64)),
+                ])),
+            ])),
+            (s("rightHandDrive"), Value::from(true)),
+            (s("firmwareRevision"), Value::from(1769i64)),
+            (s("audioLatencies"), Value::Array(vec![
+                Value::Dictionary(Dictionary::from_iter([(s("audioType"), Value::from("default")), (s("inputLatencyMicros"), Value::from(40000u64)), (s("outputLatencyMicros"), Value::from(40000u64)), (s("type"), Value::from(100u64))])),
+                Value::Dictionary(Dictionary::from_iter([(s("audioType"), Value::from("alert")), (s("inputLatencyMicros"), Value::from(0u64)), (s("outputLatencyMicros"), Value::from(40000u64)), (s("type"), Value::from(101u64))])),
+            ])),
+            (s("nightMode"), Value::from(true)),
+            (s("keepAliveSendStatsAsBody"), Value::from(true)),
+            (s("hardwareRevision"), Value::from("0x0x4")),
+            (s("audioFormats"), Value::Array(vec![
+                Value::Dictionary(Dictionary::from_iter([(s("audioInputFormats"), Value::from(16468u64)), (s("type"), Value::from(100u64)), (s("audioOutputFormats"), Value::from(51284u64))])),
+                Value::Dictionary(Dictionary::from_iter([(s("type"), Value::from(101u64)), (s("audioOutputFormats"), Value::from(34816u64))])),
+            ])),
+            (s("macAddress"), Value::from("02:00:22:44:66:88")),
+            (s("sourceVersion"), Value::from("210.81")),
+        ]));
+        let mut binary = Vec::new();
+        to_writer_binary(&mut binary, &info).unwrap();
+        let decoded: InfoMessageResponse = from_bytes(&binary).unwrap();
+        assert_eq!(decoded.firmware_revision, "1769");
+        assert_eq!(decoded.hardware_revision, "0x0x4");
     }
 }
 
