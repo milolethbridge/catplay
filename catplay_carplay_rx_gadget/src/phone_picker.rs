@@ -516,8 +516,8 @@ mod tests {
         let m2 = MacAddr6::from_str("AA:BB:CC:DD:EE:02").unwrap();
 
         handle.set_selecting(vec![
-            PairedPhone { mac: m1, name: "Milo's iPhone".into() },
-            PairedPhone { mac: m2, name: "Lil's iPhone".into() },
+            PairedPhone { mac: m1, name: "Alex's iPhone".into() },
+            PairedPhone { mac: m2, name: "Sam's iPhone".into() },
         ]);
 
         assert!(handle.is_holding());
@@ -533,7 +533,7 @@ mod tests {
             handle.status(),
             PhoneConnectStatus::Connecting {
                 mac: m2,
-                name: "Lil's iPhone".into()
+                name: "Sam's iPhone".into()
             }
         );
         assert_eq!(handle.take_chosen().unwrap().mac, m2);
@@ -548,7 +548,7 @@ mod tests {
         handle.set_active_peer(Some(m1));
         handle.request_switch(PairedPhone {
             mac: m2,
-            name: "Lil's iPhone".into(),
+            name: "Sam's iPhone".into(),
         });
 
         assert!(handle.has_switch_target());
@@ -556,17 +556,17 @@ mod tests {
         assert!(!handle.is_peer_blocked(m2));
 
         // While old session is still winding down, clear_for_active_session must not clobber the switch
-        handle.clear_for_active_session(Some(&m1.to_string()), Some("Milo's iPhone"));
+        handle.clear_for_active_session(Some(&m1.to_string()), Some("Alex's iPhone"));
         assert!(handle.has_switch_target());
         assert!(handle.is_peer_blocked(m1));
         assert!(!handle.is_peer_blocked(m2));
-        assert!(handle.is_airplay_peer_blocked(&m1.to_string(), "Milo's iPhone"));
-        assert!(!handle.is_airplay_peer_blocked(&m2.to_string(), "Lil's iPhone"));
+        assert!(handle.is_airplay_peer_blocked(&m1.to_string(), "Alex's iPhone"));
+        assert!(!handle.is_airplay_peer_blocked(&m2.to_string(), "Sam's iPhone"));
         assert_eq!(
             handle.status(),
             PhoneConnectStatus::Connecting {
                 mac: m2,
-                name: "Lil's iPhone".into()
+                name: "Sam's iPhone".into()
             }
         );
 
@@ -578,27 +578,27 @@ mod tests {
     #[test]
     fn airplay_session_resolves_active_peer_even_when_device_id_is_wifi_mac() {
         let handle = PhoneSelectionHandle::new();
-        let m1 = MacAddr6::from_str("AC:DF:A1:07:B0:08").unwrap();
+        let m1 = MacAddr6::from_str("AA:BB:CC:DD:EE:01").unwrap();
         let m2 = MacAddr6::from_str("AA:BB:CC:DD:EE:02").unwrap();
         let wifi_mac_m2 = "12:34:56:78:9A:BC";
 
         handle.set_paired_cache(vec![
-            PairedPhone { mac: m1, name: "Milo's iPhone".into() },
-            PairedPhone { mac: m2, name: "Lil's iPhone".into() },
+            PairedPhone { mac: m1, name: "Alex's iPhone".into() },
+            PairedPhone { mac: m2, name: "Sam's iPhone".into() },
         ]);
 
-        // Request switch to Lil's iPhone; old phone must be blocked over Wi-Fi, target allowed by name
+        // Request switch to Sam's iPhone; old phone must be blocked over Wi-Fi, target allowed by name
         // even if iOS sends its Wi-Fi MAC in InitialSetup.deviceID (with curly apostrophe).
         handle.request_switch(PairedPhone {
             mac: m2,
-            name: "Lil's iPhone".into(),
+            name: "Sam's iPhone".into(),
         });
-        assert!(handle.is_airplay_peer_blocked("AC:DF:A1:07:B0:08", "Milo\u{2019}s iPhone"));
-        assert!(!handle.is_airplay_peer_blocked(wifi_mac_m2, "Lil\u{2019}s iPhone"));
+        assert!(handle.is_airplay_peer_blocked("AA:BB:CC:DD:EE:01", "Alex\u{2019}s iPhone"));
+        assert!(!handle.is_airplay_peer_blocked(wifi_mac_m2, "Sam\u{2019}s iPhone"));
 
         // Target connects directly over Wi-Fi before run_phone_connector consumes switch_target:
         // clear_for_active_session must complete the switch and resolve active_peer to m2's BT MAC.
-        handle.clear_for_active_session(Some(wifi_mac_m2), Some("Lil\u{2019}s iPhone"));
+        handle.clear_for_active_session(Some(wifi_mac_m2), Some("Sam\u{2019}s iPhone"));
         assert!(!handle.has_switch_target());
         assert_eq!(handle.status(), PhoneConnectStatus::Idle);
         assert_eq!(handle.active_peer(), Some(m2));
@@ -607,11 +607,11 @@ mod tests {
     #[test]
     fn cancel_connecting_returns_to_selecting_and_blocks_peers_when_two_cached() {
         let handle = PhoneSelectionHandle::new();
-        let m1 = MacAddr6::from_str("AC:DF:A1:07:B0:08").unwrap();
+        let m1 = MacAddr6::from_str("AA:BB:CC:DD:EE:01").unwrap();
         let m2 = MacAddr6::from_str("AA:BB:CC:DD:EE:02").unwrap();
         let phones = vec![
-            PairedPhone { mac: m1, name: "Milo's iPhone".into() },
-            PairedPhone { mac: m2, name: "Lil's iPhone".into() },
+            PairedPhone { mac: m1, name: "Alex's iPhone".into() },
+            PairedPhone { mac: m2, name: "Sam's iPhone".into() },
         ];
         handle.set_paired_cache(phones.clone());
 
@@ -627,7 +627,7 @@ mod tests {
         assert!(handle.is_holding());
         assert!(handle.is_peer_blocked(m1));
         assert!(handle.is_peer_blocked(m2));
-        assert!(handle.is_airplay_peer_blocked(&m2.to_string(), "Lil's iPhone"));
+        assert!(handle.is_airplay_peer_blocked(&m2.to_string(), "Sam's iPhone"));
         assert_eq!(
             handle.status(),
             PhoneConnectStatus::Selecting { devices: phones }
@@ -639,12 +639,12 @@ mod tests {
     #[test]
     fn cancel_connecting_returns_to_idle_with_single_paired_phone() {
         let handle = PhoneSelectionHandle::new();
-        let m1 = MacAddr6::from_str("AC:DF:A1:07:B0:08").unwrap();
+        let m1 = MacAddr6::from_str("AA:BB:CC:DD:EE:01").unwrap();
         handle.set_paired_cache(vec![PairedPhone {
             mac: m1,
-            name: "Milo's iPhone".into(),
+            name: "Alex's iPhone".into(),
         }]);
-        handle.set_connecting(m1, "Milo's iPhone".into());
+        handle.set_connecting(m1, "Alex's iPhone".into());
         assert!(handle.cancel_connecting());
         assert!(!handle.is_holding());
         assert_eq!(handle.allowed_peer(), None);
@@ -654,16 +654,16 @@ mod tests {
     #[test]
     fn active_peer_resolves_after_paired_cache_populates_and_disable_bt_confirms() {
         let handle = PhoneSelectionHandle::new();
-        let m1 = MacAddr6::from_str("AC:DF:A1:07:B0:08").unwrap();
+        let m1 = MacAddr6::from_str("AA:BB:CC:DD:EE:01").unwrap();
         let m2 = MacAddr6::from_str("AA:BB:CC:DD:EE:02").unwrap();
         let wifi_mac_m1 = "02:11:22:33:44:55";
 
         // Session starts before paired_cache is loaded.
-        handle.set_active_session(Some(wifi_mac_m1), Some("Milo\u{2019}s iPhone"));
-        // Once paired_cache arrives, active_peer() resolves to Milo's real BT MAC.
+        handle.set_active_session(Some(wifi_mac_m1), Some("Alex\u{2019}s iPhone"));
+        // Once paired_cache arrives, active_peer() resolves to Alex's real BT MAC.
         handle.set_paired_cache(vec![
-            PairedPhone { mac: m1, name: "Milo's iPhone".into() },
-            PairedPhone { mac: m2, name: "Lil's iPhone".into() },
+            PairedPhone { mac: m1, name: "Alex's iPhone".into() },
+            PairedPhone { mac: m2, name: "Sam's iPhone".into() },
         ]);
         assert_eq!(handle.active_peer(), Some(m1));
 

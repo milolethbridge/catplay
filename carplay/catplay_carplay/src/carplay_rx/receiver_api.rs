@@ -110,7 +110,7 @@ pub trait AirPlayReceiverHandle: Send + Sync {
         None
     }
 
-    /// Peer display name reported in AirPlay `InitialSetup` (e.g. "Milo's iPhone"), if known.
+    /// Peer display name reported in AirPlay `InitialSetup` (e.g. "Alex's iPhone"), if known.
     fn peer_name(&self) -> Option<&str> {
         None
     }

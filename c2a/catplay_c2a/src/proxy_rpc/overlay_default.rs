@@ -441,11 +441,11 @@ mod tests {
 
     fn sample_picker() -> (PhoneSelectionHandle, MacAddr6, MacAddr6) {
         let picker = PhoneSelectionHandle::new();
-        let m1 = MacAddr6::from_str("AC:DF:A1:07:B0:08").unwrap();
+        let m1 = MacAddr6::from_str("AA:BB:CC:DD:EE:01").unwrap();
         let m2 = MacAddr6::from_str("AA:BB:CC:DD:EE:02").unwrap();
         picker.set_paired_cache(vec![
-            PairedPhone { mac: m1, name: "Milo's iPhone".into() },
-            PairedPhone { mac: m2, name: "Lil's iPhone".into() },
+            PairedPhone { mac: m1, name: "Alex's iPhone".into() },
+            PairedPhone { mac: m2, name: "Sam's iPhone".into() },
         ]);
         picker.set_active_peer(Some(m1));
         (picker, m1, m2)
@@ -462,7 +462,7 @@ mod tests {
         assert_eq!(policy.overlay(), None);
         assert!(policy.on_hid_event(HidUiEvent::SelectPress));
 
-        // Open Switch Phone overlay -> defaults focus to first non-active phone (Lil's iPhone at idx 1).
+        // Open Switch Phone overlay -> defaults focus to first non-active phone (Sam's iPhone at idx 1).
         policy.open_phone_switcher();
         match policy.overlay() {
             Some(UiState::SwitchPhone { devices, selected }) => {
@@ -476,13 +476,13 @@ mod tests {
             other => panic!("expected SwitchPhone overlay, got {other:?}"),
         }
 
-        // Pressing Select switches to Lil's iPhone and closes switcher.
+        // Pressing Select switches to Sam's iPhone and closes switcher.
         assert!(!policy.on_hid_event(HidUiEvent::SelectPress));
         assert_eq!(
             policy.take_action(),
             Some(OverlayAction::SwitchPhone(PairedPhone {
                 mac: m2,
-                name: "Lil's iPhone".into()
+                name: "Sam's iPhone".into()
             }))
         );
         assert_eq!(policy.overlay(), None);
@@ -510,7 +510,7 @@ mod tests {
         let mut policy = OverlayPolicyDefault::new(800, 480, dpi, picker.clone());
         policy.set_peer_state(OverlayPeerState::Unconnected);
 
-        picker.set_connecting(m2, "Lil's iPhone".into());
+        picker.set_connecting(m2, "Sam's iPhone".into());
         assert!(matches!(policy.overlay(), Some(UiState::Connecting { .. })));
 
         // Tapping outside the Cancel pill (e.g. near top logo) must not cancel.
@@ -522,7 +522,7 @@ mod tests {
         assert!(matches!(policy.overlay(), Some(UiState::SelectPhone { devices, .. }) if devices.len() == 2));
 
         // Rotary knob SelectPress on Connecting also cancels immediately.
-        picker.set_connecting(m2, "Lil's iPhone".into());
+        picker.set_connecting(m2, "Sam's iPhone".into());
         assert!(matches!(policy.overlay(), Some(UiState::Connecting { .. })));
         assert!(!policy.on_hid_event(HidUiEvent::SelectPress));
         assert!(matches!(policy.overlay(), Some(UiState::SelectPhone { devices, .. }) if devices.len() == 2));

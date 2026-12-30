@@ -990,33 +990,33 @@ mod tests {
 
     #[test]
     fn filter_nearby_drops_weak_house_phone() {
-        let milo = phone([0xAC, 0xDF, 0xA1, 0x07, 0xB0, 0x08], "Milo");
-        let lily = phone([0x68, 0xEF, 0xDC, 0xE2, 0x22, 0x4E], "Lily");
-        let res = filter_nearby_phones(&[(milo.clone(), Some(-45)), (lily, Some(-78))], -68);
-        assert_eq!(res, vec![milo]);
+        let alex = phone([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01], "Alex");
+        let sam = phone([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02], "Sam");
+        let res = filter_nearby_phones(&[(alex.clone(), Some(-45)), (sam, Some(-78))], -68);
+        assert_eq!(res, vec![alex]);
     }
 
     #[test]
     fn filter_nearby_keeps_both_when_both_in_car() {
-        let milo = phone([0xAC, 0xDF, 0xA1, 0x07, 0xB0, 0x08], "Milo");
-        let lily = phone([0x68, 0xEF, 0xDC, 0xE2, 0x22, 0x4E], "Lily");
-        let res = filter_nearby_phones(&[(milo.clone(), Some(-48)), (lily.clone(), Some(-56))], -68);
-        assert_eq!(res, vec![milo, lily]);
+        let alex = phone([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01], "Alex");
+        let sam = phone([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02], "Sam");
+        let res = filter_nearby_phones(&[(alex.clone(), Some(-48)), (sam.clone(), Some(-56))], -68);
+        assert_eq!(res, vec![alex, sam]);
     }
 
     #[test]
     fn filter_nearby_falls_back_when_all_below_threshold() {
-        let milo = phone([0xAC, 0xDF, 0xA1, 0x07, 0xB0, 0x08], "Milo");
-        let res = filter_nearby_phones(&[(milo.clone(), Some(-75))], -68);
-        assert_eq!(res, vec![milo]);
+        let alex = phone([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01], "Alex");
+        let res = filter_nearby_phones(&[(alex.clone(), Some(-75))], -68);
+        assert_eq!(res, vec![alex]);
     }
 
     #[test]
     fn filter_nearby_fails_open_when_rssi_unknown() {
-        let milo = phone([0xAC, 0xDF, 0xA1, 0x07, 0xB0, 0x08], "Milo");
-        let lily = phone([0x68, 0xEF, 0xDC, 0xE2, 0x22, 0x4E], "Lily");
-        let res = filter_nearby_phones(&[(milo.clone(), Some(-45)), (lily.clone(), None)], -68);
-        assert_eq!(res, vec![milo, lily]);
+        let alex = phone([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01], "Alex");
+        let sam = phone([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02], "Sam");
+        let res = filter_nearby_phones(&[(alex.clone(), Some(-45)), (sam.clone(), None)], -68);
+        assert_eq!(res, vec![alex, sam]);
     }
 
     #[test]

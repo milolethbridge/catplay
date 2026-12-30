@@ -1,83 +1,114 @@
-<img src="./c2a/catplay_c2a/assets/logo_hires.png" width="300">
+# CatPlay (VW / Multi-Phone Fork)
 
-## CatPlay
+A customised fork of [**catplay-labs/catplay**](https://github.com/catplay-labs/catplay) (based on `v0.40.0`) tailored for the **Allwinner V821B / RTL8733BS** wireless CarPlay dongle (tested on a white **MMB `ly5003`** USB-A adapter in a **2018 Volkswagen Polo** with a **Delphi MIB2** head unit).
 
-CatPlay is a complete implementation of CarPlay protocol, dual-role(transmitter/receiver) with both USB and WiFi/Bluetooth support.
+All core CarPlay, AirPlay, HomeKit, MFi, and iAP2 protocol work comes from upstream [CatPlay](https://github.com/catplay-labs/catplay). This fork adds multi-phone switching, a dark unbranded VW-styled UI, MIB2 `/info` compatibility, and stability hardening for 64 MB single-core RISC-V dongles.
 
-This includes implementations of AirPlay, HomeKit, MFi and iAP2 protocols; as well as all the necessary "glue" for the embedded Linux ecosystem.
+---
 
-It **DOES NOT** require any CarPlay SDKs to run - everything has been implemented from scratch - in Rust.
+## Screenshots
 
-Thanks to that, the project stays independent of quirks assosciated with given versions of CarPlay SDK frozen in time, as well as issues caused by lack of memory safety in the SDK.
+Rendered at native 800×480 (117 DPI) directly from the framebuffer UI renderer:
 
-## Why?
+| Startup (`Ready to connect`) | Connecting (with Cancel) |
+| :---: | :---: |
+| ![Startup screen](docs/screenshots/01_waiting_start.png) | ![Connecting screen](docs/screenshots/02_connecting.png) |
 
-CarPlay modding has been almost dead over last few years, and dominated entirely by buggy closed-source Chineese firmwares.
+| Multi-Phone Startup Picker | In-Session Switch Phone Overlay |
+| :---: | :---: |
+| ![Select a Phone](docs/screenshots/04_select_phone.png) | ![Switch Phone](docs/screenshots/05_switch_phone.png) |
 
-I got a popular Carlinkit wireless-to-wired adapter, but it's software quality and stability was extremely bad.
+| Bluetooth Pairing |
+| :---: |
+| <img src="docs/screenshots/03_pairing.png" width="420" alt="Bluetooth Pairing"> |
 
-CatPlay was created so I could finally enjoy flawless wireless CarPlay in my car ;) 
+---
 
-The project comes with it's own "**Carplay2Air**" software, which right now is almost at feature parity with Carlinkit,
-while offering much better performance and stability.
+## What's New in This Fork
 
-## Running
-CatPlay is designed to run on so-called "wireless CarPlay dongles"; this is because an Apple MFi chip is a requirement to run it.  
-  
-CatPlay ships with a custom, heavily customized Yocto-based firmware.
+### Multi-Phone Workflow
+- **Smart startup picker with RSSI proximity filtering:** On boot, paired iPhones are probed via lightweight L2CAP SDP (`5.5 s` timeout) and checked for live Bluetooth RSSI:
+  - **1 nearby phone:** auto-connects immediately.
+  - **2+ nearby phones:** holds unsolicited connections and displays the interactive **Select a Phone** screen (supports both touchscreen taps and rotary knob scroll/select).
+  - **Distant phones indoors:** filtered out when below `-68 dBm` (configurable in `/persist/config.txt`) so a phone left in the house doesn't trigger the picker on a solo drive.
+- **In-session Switch Phone app:** Advertises a **Switch Phone** OEM icon right on the CarPlay home screen. Tapping it opens an overlay directly over live CarPlay to switch phones without unplugging, with **Back to CarPlay** and **VW Menu** action buttons.
+- **Instant Cancel:** Tapping **Cancel** (or pressing the rotary knob) on the Connecting screen immediately aborts the Bluetooth invite / Wi-Fi handoff and returns to the phone picker.
+- **Accurate active-phone tracking:** Tracks the live phone from AirPlay `InitialSetup` and filters incoming RTSP sessions during switches so the old phone cannot race back in.
 
-## Firmware
-The main CatPlay firmware port is the Carlinkit Mini Ultra (Ingenic X1600EN/AIC8800D80) port.  
-As a result of heavy R&D, from the first public release it already offers unmatched levels of performance, stability and boot time.  
+### UI & Branding
+- **Dark, unbranded interface:** Pure black background, CarPlay icon, VW Head/Text typography, and ink-accurate text centring across all screens.
+- **Clean identity:** Default Bluetooth/Wi-Fi identity uses `Wireless CarPlay`.
 
-## Quick start
+### Compatibility & V821B Hardening
+- **VW Delphi MIB2 `/info` fix:** Accepts integer and floating-point values for `firmwareRevision` and `hardwareRevision` (fixes a launch crash on VW Delphi MIB2 units).
+- **Head-unit backpressure tolerance:** Caps in-flight video frames to 8 with RAII acknowledgements, dropping excess frames and requesting a fresh IDR keyframe instead of tearing down the video stream on head-unit stalls.
+- **Memory & single-core RISC-V tuning:** Reuses the H.264 `IntraEncoder` across UI frames, avoids per-tick filesystem/ioctl polling in the wireless reconciler, uses non-blocking HCI management reads with timeouts, async D-Bus lookups in the PIN agent, recoverable AES-CTR error handling, and O(1) TX frame queue tracking.
 
-| Port Status     | Marketing ID                                                            | SoC               | Radio      | Vendor ID                  | Bundle                                                                                                          | Flashing tut                                                                                                             |
-|-----------------|-------------------------------------------------------------------------|-------------------|------------|----------------------------|-----------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------|
-| ✅ Stable        | Carlinkit Mini Ultra 1<br>Wooboobox M5<br>Wooboobox M6<br>Wooboobox M11 | Ingenic X1600     | AIC8800D80 | AX1800M                    | [x1600-aic8800d80.7z](https://github.com/catplay-labs/catplay/releases/latest/download/x1600-aic8800d80.7z) | [Carlinkit Mini Ultra.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/Carlinkit%20Mini%20Ultra.md) |
-| ✅ Stable        | Carlinkit Mini Ultra 1<br>Wooboobox B12<br>EKIY EC03                    | Allwinner V821B   | RTL8733BS  | ly5190<br>ly5166<br>ly5101 | [v821b-rtl8733bs.7z](https://github.com/catplay-labs/catplay/releases/latest/download/v821b-rtl8733bs.7z)       | [V821.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/V821.md)                                     |
-| ✅ Beta          | Wooboobox T2                                                            | Allwinner V851S   | AIC8800D80 | V851S3                     | [v851s3-aic8800d80.7z](https://github.com/catplay-labs/catplay/releases/latest/download/v851s3-aic8800d80.7z)   | [V851S.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/V851S.md)                                   |
-| ✅ Beta          | Carlinkit Mini Ultra 6                                                  | Allwinner V553    | AIC8800D80 | V553                       | [v553-aic8800d80.7z](https://github.com/catplay-labs/catplay/releases/latest/download/v553-aic8800d80.7z)       | [V851S.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/V851S.md)                                   |
-| ✅ Beta          | Carlinkit Mini Ultra 3<br>Carlinkit CCPA-C2Air                          | Allwinner V821B   | AIC8800D80 | -                          | [v821b-aic8800d80.7z](https://github.com/catplay-labs/catplay/releases/latest/download/v821b-aic8800d80.7z)       | [V821.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/V821.md)                                     |
-| ✅ Beta          | Carlinkit Mini Ultra 1                                                  | Anyka AN3918AV130 | AIC8800D80 | AK3918AN                   | [ak3918av130-aic8800d80.7z](https://github.com/catplay-labs/catplay/releases/latest/download/ak3918av130-aic8800d80.7z) | [Anyka.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/Anyka.md)                                   |
-| ⏳ Port in queue | Carlinkit 3.0/4.0/5.0                                                   | IMX6ULL           | -          | -                          | -                                                                                                               | -                                                                                                                        |
-| ⏳ Port in queue | Carlinkit CCPA-C2Air                                                    | Axera AX520       | AIC8800D80 | -                          | -                                                                                                               | -                                                                                                                        |
+---
 
-Not sure which to flash?  
-Future releases will ship a script which can ID your dongle.    
-For now, you can just try both stable releases and rest assured that the process protects against bricking incompatible dongles - it just won't progress.  
-If neither of them works, you're likely on the incompatible side right now.
+## Tested Hardware
 
-## Car compatibility
+| Component | Details |
+| :--- | :--- |
+| **Car / Head Unit** | 2018 Volkswagen Polo — Delphi MIB2 (`800×480 @ 30 fps`) |
+| **Dongle** | MMB Wireless CarPlay USB-A adapter (`ly5003`) |
+| **SoC / Radio** | Allwinner V821B (single-core `rv32gc`, 64 MB RAM, 16 MB SPI-NOR) + RTL8733BS |
 
-Some incompatibilities with different cars are expected at this stage (resulting in no detection of the dongle).  
-The reasons for this have _mostly_ been mapped, however fixing them requires some trial-and-error with live access to given car, which will continue to happen over time.
+---
 
-| Car                    | HU                                | OS                   | Compatible | Issues | Carplay SDK |
-|------------------------|-----------------------------------|----------------------|------------|--------|-------------|
-| Mercedes W213          | NTG5.5                            | Windows Embedded (?) | Yes        | None   | 280.33.12.1 |
-| Mercedes 2018-2020     | MBUX 1 NTG 6.0                    | Linux 3.18           | Yes*       | None   | 320.17.3    |
-| SEAT Leon 5F (2019)    | TechniSat MIB2/MST2               | QNX                  | Yes        | None   | 210.81      |
-| Audi/Porsche ~2020 era | HARMAN MIB2/MHI2                  | QNX                  | Yes        | None   | 210.81      |
-| Mazda 3                | Desay SV                          | Unknown              | Yes        | None   | 320.17.6    |
-| Peugeot 208 II (2023)  | Continental NAC W4                | Linux                | Yes*       | None   | Unknown     |
-| Peugeot 2018-2019      | Continental NAC W3                | Linux                | Yes*       | None   | Unknown     |
-| Hyundai Solaris        | Hyundai Mobis (Telechips TCC802x) | Linux                | Yes        | None   | 320.17.3    |
-| Ford Fiesta (SYNC 3)   | Ford SYNC 3                       | QNX                  | Yes        | None   | Unknown     |
+## Installation & Flashing
 
-\* compatibility might be limited to Ingenic port
+Pre-built binaries and a full 16 MB flash image are published under [**Releases**](https://github.com/milolethbridge/catplay/releases).
 
-## iOS compatibility
-Only iOS 26+ was tested.
+- **`v821b-rtl8733bs-vw-polo.c2aflash`** — Full 16 MB SPI-NOR image built on upstream CatPlay `v0.40.0` (`v821b-rtl8733bs`), including the custom `catplay_c2a` binary and the `usbcore.quirks=0e46:5349:ad` kernel bootarg patch needed on the MMB `ly5003`.
+- **`catplay_c2a-riscv32-musl-pie`** — Standalone dynamically linked PIE binary (`/usr/bin/catplay_c2a`) if you prefer to repack your own rootfs.
 
-## CarPlay Ultra mode
+Follow upstream's [**V821 flashing guide**](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/V821.md) to boot the dongle into FEL recovery and flash the `.c2aflash` image via `carlinkit_otalib flash`.
 
-Note that CarPlay Ultra mode is currently not supported.  
-If you have a spare Aston Martin 2025 with CarPlay Ultra collecting dust, please consider donating it towards the project to help development!  
-(DM me for shipping instructions)
+### Configuration (`/persist/config.txt`)
 
-## Known limitations
-- incomplete GPS sync
-- incomplete "now playing" sync
-- aggresive reconnects (pulling the dongle in and out several times) after few random times, trigger an iOS bug that makes it such that _all_ CarPlay invites will be ignored, until you pull out the phone and _manually_ disconnect the Wi-Fi network. there is however one way to detect this and unglitch the phone remotely, which may be implemented in the future.
-- remembering the dongle's network as "auto connect" is a trigger for the exact same iOS bug. please never do this
+```ini
+wifi_name=Wireless CarPlay
+bluetooth_name=Wireless CarPlay
+log_persist=0
+# Optional: override the startup picker RSSI cutoff in dBm (default: -68)
+# picker_min_rssi=-68
+```
+
+> **Tip:** Keep `log_persist=0` for daily use. The `/persist` JFFS2 partition on V821B dongles is only 896 KB and is shared with Bluetooth/HomeKit state; persistent logging can fill it quickly.
+
+---
+
+## Building & Testing
+
+### Host unit tests & UI screenshot export
+
+```bash
+cargo test -p catplay_carplay_rx_gadget -p catplay_c2a -p catplay_fb -p catplay_bt -p catplay_iap2_bt
+```
+
+To regenerate the 800×480 UI preview PNGs:
+
+```bash
+CATPLAY_PREVIEW_DIR=./docs/screenshots cargo test -p catplay_c2a export_polo_preview_screens
+```
+
+### Cross-compiling for V821B (`riscv32gc-unknown-linux-musl`)
+
+The V821B rootfs expects a dynamically linked **PIE** musl binary:
+
+```bash
+RUST_LIBC_UNSTABLE_MUSL_V1_2_3=1 \
+RUSTFLAGS="-C target-feature=-crt-static -C relocation-model=pic -C strip=symbols -C link-arg=-pie -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--dynamic-linker=/lib/ld-musl-riscv32.so.1" \
+cargo +nightly build --release -p catplay_c2a \
+  --target riscv32gc-unknown-linux-musl \
+  -Z build-std=std,panic_abort
+```
+
+---
+
+## Credits & Notes
+
+- Built on [**catplay-labs/catplay**](https://github.com/catplay-labs/catplay) — huge thanks to the upstream author for building an open-source CarPlay stack in Rust.
+- **Asset note:** The bundled VW font files and CarPlay icon under `c2a/catplay_c2a/assets/` are third-party brand assets included for personal use in a Volkswagen head unit.
+- **Known upstream limitations:** Incomplete GPS / Now Playing sync; never set the dongle's Wi-Fi network to Auto-Join on iOS.

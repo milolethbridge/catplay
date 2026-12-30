@@ -337,7 +337,7 @@ fn export_polo_preview_screens() {
 
     renderer
         .update(UiState::Connecting {
-            device: "Milo's iPhone".into(),
+            device: "Alex's iPhone".into(),
             ticks: 1,
         })
         .unwrap();
@@ -347,7 +347,7 @@ fn export_polo_preview_screens() {
 
     renderer
         .update(UiState::Pairing {
-            device: "Milo's iPhone".into(),
+            device: "Alex's iPhone".into(),
             pin: "482916".into(),
         })
         .unwrap();
@@ -359,12 +359,12 @@ fn export_polo_preview_screens() {
         .update(UiState::SelectPhone {
             devices: vec![
                 PhoneOption {
-                    mac: "AC:DF:A1:07:B0:08".into(),
-                    name: "Milo's iPhone".into(),
+                    mac: "AA:BB:CC:DD:EE:01".into(),
+                    name: "Alex's iPhone".into(),
                 },
                 PhoneOption {
                     mac: "AA:BB:CC:DD:EE:02".into(),
-                    name: "Lil's iPhone".into(),
+                    name: "Sam's iPhone".into(),
                 },
             ],
             selected: 0,
@@ -378,13 +378,13 @@ fn export_polo_preview_screens() {
         .update(UiState::SwitchPhone {
             devices: vec![
                 SwitchPhoneOption {
-                    mac: "AC:DF:A1:07:B0:08".into(),
-                    name: "Milo's iPhone".into(),
+                    mac: "AA:BB:CC:DD:EE:01".into(),
+                    name: "Alex's iPhone".into(),
                     active: true,
                 },
                 SwitchPhoneOption {
                     mac: "AA:BB:CC:DD:EE:02".into(),
-                    name: "Lil's iPhone".into(),
+                    name: "Sam's iPhone".into(),
                     active: false,
                 },
             ],
