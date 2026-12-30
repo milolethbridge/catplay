@@ -34,11 +34,8 @@ fn rejected_ids(declared: &[u16], unsupported: &[u16]) -> Option<CsmPacked<u16>>
 
 impl CarPlayClientSession {
     pub fn send(&mut self, packet: &dyn AsCsmPacket, handle: &CsmClientHandleRef) -> CsmSessionResult<()> {
-        warn!(
-            "<- Outgoing packet @ {:?}: {:?}",
-            Instant::now() - self.start.unwrap(),
-            packet.as_csm()
-        );
+        let elapsed = self.start.map(|s| s.elapsed()).unwrap_or_default();
+        debug!("<- Outgoing packet @ {:?}: {:?}", elapsed, packet.as_csm());
 
         handle.send(packet)
     }
@@ -708,7 +705,8 @@ impl CsmSession for CarPlayClientSession {
         if self.start.is_none() {
             self.start.replace(Instant::now());
         }
-        warn!("-> Incoming packet @ {:?}: {:?}", Instant::now() - self.start.unwrap(), packet);
+        let elapsed = self.start.map(|s| s.elapsed()).unwrap_or_default();
+        debug!("-> Incoming packet @ {:?}: {:?}", elapsed, packet);
 
         if let Some(id) = IdentificationInformation::cast(&packet) {
             if id.wants_tx(CarPlayStartSession::PACKET_ID) {

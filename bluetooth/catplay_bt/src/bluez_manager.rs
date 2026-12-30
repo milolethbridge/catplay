@@ -8,6 +8,7 @@ use log::{debug, info};
 use macaddr::MacAddr6;
 use std::{
     collections::HashMap,
+    str::FromStr,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
@@ -21,6 +22,13 @@ use crate::{
 };
 
 pub type BluezValue = dbus::arg::Variant<Box<dyn RefArg + 'static>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedDevice {
+    pub mac: MacAddr6,
+    pub name: String,
+    pub connected: bool,
+}
 
 struct DbusConnection {
     conn: Arc<SyncConnection>,
@@ -448,4 +456,155 @@ impl BluezManager {
 
         Ok(())
     }
+
+    /// Lists all paired Bluetooth devices known to BlueZ on `adapter` (e.g. `"hci0"`).
+    pub async fn list_paired_devices(&self, adapter: &str) -> BluezResult<Vec<PairedDevice>> {
+        let conn = Self::open_client_connection().await?;
+        let proxy = Proxy::new("org.bluez", "/", Duration::from_secs(5), conn.conn.clone());
+
+        type ManagedObjects = HashMap<dbus::Path<'static>, HashMap<String, dbus::arg::PropMap>>;
+        let (objects,): (ManagedObjects,) = proxy
+            .method_call("org.freedesktop.DBus.ObjectManager", "GetManagedObjects", ())
+            .await?;
+
+        let prefix = format!("/org/bluez/{adapter}/dev_");
+        let mut devices = Vec::new();
+
+        for (path, ifaces) in objects {
+            if !path.starts_with(&prefix) {
+                continue;
+            }
+            let Some(dev) = ifaces.get("org.bluez.Device1") else {
+                continue;
+            };
+            let paired = dev
+                .get("Paired")
+                .and_then(|v| v.0.as_u64())
+                .map(|v| v != 0)
+                .unwrap_or(false);
+            if !paired {
+                continue;
+            }
+            let Some(addr_str) = dev.get("Address").and_then(|v| v.0.as_str()) else {
+                continue;
+            };
+            let Ok(mac) = MacAddr6::from_str(addr_str) else {
+                continue;
+            };
+            let alias = dev
+                .get("Alias")
+                .and_then(|v| v.0.as_str())
+                .filter(|s| !s.is_empty());
+            let name = dev
+                .get("Name")
+                .and_then(|v| v.0.as_str())
+                .filter(|s| !s.is_empty());
+            let display_name = alias.or(name).unwrap_or(addr_str).to_string();
+            let connected = dev
+                .get("Connected")
+                .and_then(|v| v.0.as_u64())
+                .map(|v| v != 0)
+                .unwrap_or(false);
+
+            devices.push(PairedDevice {
+                mac,
+                name: display_name,
+                connected,
+            });
+        }
+
+        Ok(devices)
+    }
+
+    /// Probes whether a paired Classic Bluetooth device (such as an iPhone) is currently
+    /// in range by attempting a lightweight non-blocking L2CAP SDP (PSM 0x0001) connect.
+    /// Does not open iAP2 or trigger CarPlay.
+    pub async fn probe_device_in_range(mac: MacAddr6, timeout: Duration) -> bool {
+        spawn_blocking(move || probe_l2cap_sdp_blocking(mac, timeout))
+            .await
+            .unwrap_or(false)
+    }
+}
+
+#[repr(C)]
+struct SockAddrL2 {
+    l2_family: libc::sa_family_t,
+    l2_psm: u16,
+    l2_bdaddr: [u8; 6],
+    l2_cid: u16,
+    l2_bdaddr_type: u8,
+}
+
+fn probe_l2cap_sdp_blocking(mac: MacAddr6, timeout: Duration) -> bool {
+    const BTPROTO_L2CAP: libc::c_int = 0;
+    const L2CAP_PSM_SDP: u16 = 0x0001;
+
+    let fd = unsafe {
+        libc::socket(
+            crate::AF_BLUETOOTH,
+            libc::SOCK_SEQPACKET | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            BTPROTO_L2CAP,
+        )
+    };
+    if fd < 0 {
+        debug!("L2CAP probe socket() failed for {mac}: {}", std::io::Error::last_os_error());
+        return false;
+    }
+
+    let bytes = mac.as_bytes();
+    let addr = SockAddrL2 {
+        l2_family: crate::AF_BLUETOOTH as libc::sa_family_t,
+        l2_psm: L2CAP_PSM_SDP.to_le(),
+        // BlueZ bdaddr_t is little-endian byte order
+        l2_bdaddr: [bytes[5], bytes[4], bytes[3], bytes[2], bytes[1], bytes[0]],
+        l2_cid: 0,
+        l2_bdaddr_type: 0, // BDADDR_BREDR
+    };
+
+    let ret = unsafe {
+        libc::connect(
+            fd,
+            &addr as *const SockAddrL2 as *const libc::sockaddr,
+            std::mem::size_of::<SockAddrL2>() as libc::socklen_t,
+        )
+    };
+
+    let reachable = if ret == 0 {
+        true
+    } else {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINPROGRESS) {
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            let timeout_ms = timeout.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+            let poll_res = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+            if poll_res > 0 {
+                let mut so_err: libc::c_int = 0;
+                let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+                let gs = unsafe {
+                    libc::getsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_ERROR,
+                        &mut so_err as *mut _ as *mut libc::c_void,
+                        &mut len,
+                    )
+                };
+                gs == 0 && so_err == 0
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+
+    unsafe {
+        libc::close(fd);
+    }
+    debug!("L2CAP SDP reachability probe for {mac}: reachable={reachable}");
+    reachable
 }

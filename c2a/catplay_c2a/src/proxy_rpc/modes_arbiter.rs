@@ -187,6 +187,15 @@ impl ModesArbiter {
         self.drain_pending_peer_modes_changed_if_idle();
     }
 
+    /// Clears a failed/unanswered inflight peer ChangeModes request so pending
+    /// `modesChanged` notifications are not wedged forever.
+    pub fn on_peer_change_modes_failed(&mut self) {
+        if self.inflight_peer_change_modes.pop_front().is_some() {
+            warn!("Cleared failed inflight peer ChangeModes request");
+            self.drain_pending_peer_modes_changed_if_idle();
+        }
+    }
+
     fn apply_peer_modes(&mut self, modes: &ModesChanged, accepted_request: Option<&ChangeModes>) {
         let mut next = self.modes;
 

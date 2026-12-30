@@ -160,13 +160,18 @@ impl NcmHelper {
     pub fn find_mac_address(ifname: &str) -> GadgetResult<MacAddr6> {
         use libc::{AF_INET, SIOCGIFHWADDR, SOCK_DGRAM, close, ifreq, ioctl, socket};
 
+        let bytes = ifname.as_bytes();
+        if bytes.len() >= libc::IFNAMSIZ || bytes.contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid interface name"))?;
+        }
+
         // Use ioctl SIOCGIFHWADDR
         let fd = unsafe { socket(AF_INET, SOCK_DGRAM, 0) };
         if fd < 0 {
             return Err(io::Error::last_os_error())?;
         }
         let mut ifr: ifreq = unsafe { zeroed() };
-        for (i, b) in ifname.as_bytes().iter().enumerate() {
+        for (i, b) in bytes.iter().enumerate() {
             ifr.ifr_name[i] = *b as _;
         }
         let r = unsafe { ioctl(fd, SIOCGIFHWADDR as _, &mut ifr as *mut _) };
@@ -189,6 +194,11 @@ impl NcmHelper {
 
     /// Checks for `RUNNING` flag on the interface - allows filtering out interface on which `hostapd`/`wpa_supplicant` hasn't fully started yet.
     pub fn is_iface_running(name: &str) -> io::Result<bool> {
+        let bytes = name.as_bytes();
+        if bytes.len() >= libc::IFNAMSIZ || bytes.contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid interface name"));
+        }
+
         let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
@@ -196,7 +206,7 @@ impl NcmHelper {
         let _guard = unsafe { OwnedFd::from_raw_fd(fd) };
 
         let mut ifr: libc::ifreq = unsafe { mem::zeroed() };
-        for (dst, src) in ifr.ifr_name.iter_mut().zip(name.as_bytes()) {
+        for (dst, src) in ifr.ifr_name.iter_mut().zip(bytes) {
             *dst = *src as _;
         }
 

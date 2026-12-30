@@ -159,21 +159,25 @@ impl TcpSession for ScreenTransmitSession {
     }
 
     async fn reconcile(&mut self, sink: &mut dyn TcpSink<Self>) -> RtspResult<()> {
-        let mut ops = self.pending_ops.lock().unwrap();
-        let shutting_down = ops.iter().any(|op| op.is_shutdown());
-        let writable = sink.is_writable() || shutting_down;
+        let (drained, shutting_down) = {
+            let mut ops = self.pending_ops.lock().unwrap_or_else(|e| e.into_inner());
+            let shutting_down = ops.iter().any(|op| op.is_shutdown());
+            let writable = sink.is_writable() || shutting_down;
 
-        if !writable {
-            debug!("Skip reconcile, socket unwritable");
-            return Ok(());
-        }
+            if !writable {
+                debug!("Skip reconcile, socket unwritable");
+                return Ok(());
+            }
 
-        if self.keep_alive_send_stats_as_body {
-            self.queued_frames_sum += ops.iter().filter(|op| op.is_frame()).count() as u64;
-            self.queued_frames_samples += 1;
-        }
+            if self.keep_alive_send_stats_as_body {
+                self.queued_frames_sum += ops.iter().filter(|op| op.is_frame()).count() as u64;
+                self.queued_frames_samples += 1;
+            }
 
-        while let Some(elem) = ops.pop_front() {
+            (std::mem::take(&mut *ops), shutting_down)
+        };
+
+        for elem in drained {
             match elem {
                 ScreenTransmitOp::Configure(config) => {
                     debug!("Writing AVCC config now");
@@ -194,7 +198,6 @@ impl TcpSession for ScreenTransmitSession {
                 _ => {}
             }
         }
-        drop(ops);
 
         // Send periodic keep-alives (if outside low-power mode)
         let now = Instant::now();

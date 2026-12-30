@@ -141,7 +141,11 @@ impl TxAdapter {
     }
 
     pub async fn proxy_screen(&mut self, _latency: Duration) -> RtspResult<ScreenReceiverSinkBox> {
-        let screen = ScreenProxy::new(self.handle.clone().expect("handle missing"));
+        let handle = self
+            .handle
+            .clone()
+            .ok_or_else(|| RtspError::UnexpectedState("AirPlay receiver handle missing on screen SETUP".into()))?;
+        let screen = ScreenProxy::new(handle);
         let channel = screen.1;
         let _ = self
             .car
@@ -150,7 +154,11 @@ impl TxAdapter {
     }
 
     pub async fn proxy_alt_screen(&mut self, _latency: Duration, uuid: Option<String>) -> RtspResult<ScreenReceiverSinkBox> {
-        let screen = ScreenProxy::new(self.handle.clone().expect("handle missing"));
+        let handle = self
+            .handle
+            .clone()
+            .ok_or_else(|| RtspError::UnexpectedState("AirPlay receiver handle missing on alt-screen SETUP".into()))?;
+        let screen = ScreenProxy::new(handle);
         let channel = screen.1;
         let _ = self
             .car

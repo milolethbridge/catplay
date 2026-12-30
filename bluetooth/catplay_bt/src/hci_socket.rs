@@ -1,8 +1,11 @@
-use std::io::{self, Write};
+use std::io;
 use std::mem;
 use std::os::unix::io::RawFd;
+use std::time::{Duration, Instant};
 
 use crate::{AF_BLUETOOTH, BTPROTO_HCI, HCI_CHANNEL_CONTROL, MGMT_INDEX_NONE, MgmtEv, MgmtOp, MgmtStatus, SockAddrHci};
+
+const MGMT_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn send_mgmt_packet(fd: RawFd, opcode: u16, index: u16, payload: &[u8]) -> io::Result<()> {
     let mut packet = Vec::with_capacity(6 + payload.len());
@@ -11,16 +14,63 @@ fn send_mgmt_packet(fd: RawFd, opcode: u16, index: u16, payload: &[u8]) -> io::R
     packet.extend_from_slice(&(payload.len() as u16).to_le_bytes());
     packet.extend_from_slice(payload);
 
-    let written = unsafe { libc::write(fd, packet.as_ptr() as *const _, packet.len()) };
-    if written < 0 {
-        return Err(io::Error::last_os_error());
+    let mut written_total = 0;
+    while written_total < packet.len() {
+        let written = unsafe {
+            libc::write(
+                fd,
+                packet[written_total..].as_ptr() as *const _,
+                packet.len() - written_total,
+            )
+        };
+        if written < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        if written == 0 {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "mgmt socket write returned 0"));
+        }
+        written_total += written as usize;
     }
 
+    let deadline = Instant::now() + MGMT_TIMEOUT;
     let mut buf = [0u8; 1024];
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "mgmt response timed out"));
+        }
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+        let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if ready < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        if ready == 0 {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "mgmt response timed out"));
+        }
+
         let len = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut _, buf.len()) };
-        if len <= 0 {
-            return Err(io::Error::last_os_error());
+        if len < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        if len == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "mgmt socket closed"));
         }
 
         if len < 6 {

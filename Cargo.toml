@@ -100,3 +100,15 @@ opt-level = 3
 
 [profile.release.package.catplay_audio]
 opt-level = 3
+
+[profile.release.package.catplay_raster]
+opt-level = 3
+
+[profile.release.package.catplay_carplay]
+opt-level = 3
+
+[profile.release.package.catplay_ring]
+opt-level = 3
+
+[profile.release.package.catplay_plist]
+opt-level = 3
