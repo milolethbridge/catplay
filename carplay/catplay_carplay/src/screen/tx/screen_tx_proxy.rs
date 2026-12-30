@@ -1,6 +1,9 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -18,6 +21,7 @@ pub struct ScreenTransmitProxy {
     stream_latency: Duration,
 
     queue: Arc<Mutex<VecDeque<ScreenTransmitOp>>>,
+    queued_frames: Arc<AtomicUsize>,
     closed: Arc<Mutex<bool>>,
     notify_frame_added: Notify,
     notify_frame_consumed: Notify,
@@ -31,6 +35,7 @@ impl ScreenTransmitProxy {
     pub fn new(
         stream_latency: Duration,
         queue: Arc<Mutex<VecDeque<ScreenTransmitOp>>>,
+        queued_frames: Arc<AtomicUsize>,
         closed: Arc<Mutex<bool>>,
         notify_frame_added: Notify,
         notify_frame_consumed: Notify,
@@ -39,6 +44,7 @@ impl ScreenTransmitProxy {
         Self {
             stream_latency,
             queue,
+            queued_frames,
             closed,
             notify_frame_added,
             notify_frame_consumed,
@@ -55,8 +61,7 @@ impl ScreenTransmitSink for ScreenTransmitProxy {
     }
 
     fn queue_len(&self) -> usize {
-        let ops = self.queue.lock().unwrap();
-        ops.iter().filter(|op| op.is_frame()).count()
+        self.queued_frames.load(Ordering::Acquire)
     }
 
     fn queue_max(&self) -> usize {
@@ -68,11 +73,11 @@ impl ScreenTransmitSink for ScreenTransmitProxy {
     }
 
     fn is_closed(&self) -> bool {
-        *self.closed.lock().unwrap()
+        *self.closed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn push_avcc_config(&mut self, config: AvccConfigExtended) -> Result<(), ScreenTransmitError> {
-        let closed = self.closed.lock().unwrap();
+        let closed = self.closed.lock().unwrap_or_else(|e| e.into_inner());
         if *closed {
             return Err(ScreenTransmitError::Closed);
         }
@@ -83,7 +88,7 @@ impl ScreenTransmitSink for ScreenTransmitProxy {
             return Ok(());
         }
 
-        let mut ops = self.queue.lock().unwrap();
+        let mut ops = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         ops.push_back(ScreenTransmitOp::Configure(config.clone()));
         self.last_config.replace(config);
         self.notify_frame_added.notify();
@@ -96,12 +101,14 @@ impl ScreenTransmitSink for ScreenTransmitProxy {
     }
 
     async fn push_frame(&mut self, frame: EncodedVideoFrame) -> Result<(), (ScreenTransmitError, EncodedVideoFrame)> {
-        if *self.closed.lock().unwrap() {
+        if *self.closed.lock().unwrap_or_else(|e| e.into_inner()) {
             return Err((ScreenTransmitError::Closed, frame));
         }
 
-        if let Some(config) = frame.config.clone()
-            && let Err(err) = self.push_avcc_config(config)
+        // Only clone AvccConfigExtended (and its sps_pps buffer) when the config actually changed.
+        if let Some(ref config) = frame.config
+            && self.last_config.as_ref() != Some(config)
+            && let Err(err) = self.push_avcc_config(config.clone())
         {
             return Err((err, frame));
         }
@@ -115,13 +122,9 @@ impl ScreenTransmitSink for ScreenTransmitProxy {
         }
 
         loop {
-            let overflow = {
-                let ops = self.queue.lock().unwrap();
-                let queued = ops.iter().filter(|op| op.is_frame()).count();
-                queued > self.max_queued_frames
-            };
+            let overflow = self.queued_frames.load(Ordering::Acquire) > self.max_queued_frames;
 
-            if *self.closed.lock().unwrap() {
+            if *self.closed.lock().unwrap_or_else(|e| e.into_inner()) {
                 return Err((ScreenTransmitError::Closed, frame));
             }
 
@@ -129,8 +132,9 @@ impl ScreenTransmitSink for ScreenTransmitProxy {
                 // return Err(ScreenTransmitError::QueueOverflow);
                 event_select!(self.notify_frame_consumed);
             } else {
-                let mut ops = self.queue.lock().unwrap();
+                let mut ops = self.queue.lock().unwrap_or_else(|e| e.into_inner());
                 ops.push_back(ScreenTransmitOp::Frame(frame));
+                self.queued_frames.fetch_add(1, Ordering::AcqRel);
                 self.notify_frame_added.notify();
                 self.needs_keyframe = false;
                 break;

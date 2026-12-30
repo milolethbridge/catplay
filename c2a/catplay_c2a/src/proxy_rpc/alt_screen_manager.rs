@@ -143,6 +143,7 @@ mod tests {
             Duration::ZERO,
             Default::default(),
             Default::default(),
+            Default::default(),
             Notify::new(),
             Notify::new(),
             1,

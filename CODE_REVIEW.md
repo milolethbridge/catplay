@@ -15,17 +15,15 @@ Target hardware: Allwinner V821B (single-core 32-bit RISC-V `rv32gc`, 64 MB RAM,
 8. **Removed panics on reachable TX/client paths** (`c2a/catplay_c2a/src/proxy_rpc/tx_adapter.rs`, `catplay_carplay_tx_gadget/src/carplay_client_session.rs`): guarded missing handle / start timestamp instead of `expect()`/`unwrap()`.
 9. **Safe `ifr_name` bounds check** (`usb/catplay_iap2_usb/src/ncm_helper.rs`): validates interface name length against `IFNAMSIZ` and NUL-terminates before ioctl.
 10. **RGBA byte-order consistency for text rendering** (`c2a/catplay_fb/src/surface.rs`): unified font blending with the surface's `[R, G, B, A]` layout so non-greyscale text colours render accurately.
+11. **Head-unit backpressure tolerance + bounded frame queue** (`c2a/catplay_c2a/src/proxy_rpc/proxy_screen.rs`): caps in-flight video frames to 8 with an RAII `FrameAck` guard and drops excess frames + requests a fresh IDR keyframe instead of tearing down the CarPlay video session on a 500 ms head-unit stall.
+12. **AES-CTR error propagation on video hot path** (`carplay/catplay_carplay/src/screen/screen_frame_codec.rs`): replaced `.expect()` panics in AES-CTR encode/decode with recoverable `RtspError` returns.
+13. **Async D-Bus device-name lookup in PIN agent** (`bluetooth/catplay_bt/src/bluez_pin_agent.rs`): replaced `dbus::blocking` inside `RequestConfirmation` with an async `dbus_tokio` lookup + 800 ms timeout inside `method_with_cr_async`.
 
 ### Performance & Memory (64 MB / single-core RISC-V)
 1. **Reuse `IntraEncoder` across UI frames** (`c2a/catplay_c2a/src/ui/ui_renderer.rs`): eliminates allocating/freeing a ~2 MiB zeroed encoder buffer on every UI state change.
 2. **Cache persistent D-Bus connection in `BluezManager`** (`bluetooth/catplay_bt/src/bluez_manager.rs`): avoids spawning a blocking thread and new D-Bus system handshake on every adapter/device call.
 3. **Eliminate per-tick filesystem + ioctl polling in wireless reconciler** (`catplay_carplay_rx_gadget/src/server_wireless.rs`): caches `last_bt_peer` in memory and throttles MAC health checks to 2 s intervals.
 4. **Release build tuning** (`Cargo.toml`): enabled `panic = "abort"`, `strip = true`, `lto = "thin"`, and `opt-level = 3` on video/audio/crypto hot crates.
-5. **Trim hot-path logging & clones** (`c2a/catplay_fb/src/renderer.rs`, `c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs`, `car_manager.rs`): removed per-op `warn!` + `Instant::now()` in render loop, eliminated redundant `UiState` and `Command` clones.
-
-## Remaining Follow-Ups (Tracked for Future Work)
-- **AES-CTR error propagation on video hot path** (`carplay/catplay_carplay/src/screen/screen_frame_codec.rs`): convert `expect()` panics into recoverable session errors.
-- **Async D-Bus lookup in PIN agent** (`bluetooth/catplay_bt/src/bluez_pin_agent.rs`): move blocking `dbus::blocking` call off the async executor thread.
-- **Head-unit backpressure tolerance** (`c2a/catplay_c2a/src/proxy_rpc/proxy_screen.rs`): drop/recover frames instead of tearing down the iPhone video stream after 500 ms backpressure; bound `ScreenProxyOp` queue.
-- **Remove per-stream tokio runtime in RTSP accept** (`carplay/catplay_carplay/src/carplay_rx/sink/receiver.rs`): replace `spawn_fork` (full OS thread + runtime) with a task on the existing runtime.
-- **Reduce per-frame clones & queue scan** (`carplay/catplay_carplay/src/screen/tx/screen_tx_proxy.rs`, `catplay_carplay_rx_gadget/src/iap2_session.rs`): share `AvccConfigExtended` via `Arc`, track queued frame count in O(1), avoid double-cloning `NowPlaying`.
+5. **Trim hot-path logging & clones** (`c2a/catplay_fb/src/renderer.rs`, `c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs`, `car_manager.rs`, `catplay_carplay_rx_gadget/src/iap2_session.rs`): removed per-op `warn!` + `Instant::now()` in render loop, eliminated redundant `UiState`, `Command`, and `NowPlaying` clones.
+6. **Removed redundant per-stream tokio runtime & OS thread** (`carplay/catplay_carplay/src/carplay_rx/sink/receiver.rs`): runs `screen_rx` accept on the main runtime instead of `spawn_fork`.
+7. **O(1) TX frame queue tracking + zero steady-state AVCC clones** (`carplay/catplay_carplay/src/screen/tx/screen_tx_proxy.rs`, `screen_tx_session.rs`): tracks queued frames with `AtomicUsize` and checks `last_config != Some(config)` before cloning `AvccConfigExtended`.

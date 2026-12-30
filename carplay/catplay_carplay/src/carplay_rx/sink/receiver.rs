@@ -8,7 +8,7 @@ use catplay_iap2_client::{
 use catplay_mfi::MfiDevice;
 use catplay_plist::CachingSerializer;
 use catplay_tokio::{TcpHelper, UdpHelper};
-use catplay_util::{AsyncShutdown, EventReconciler, EventSink, EventSleeper, futures_xordered::FuturesUnordered, mpsc, spawn_fork};
+use catplay_util::{AsyncShutdown, EventReconciler, EventSink, EventSleeper, futures_xordered::FuturesUnordered, mpsc};
 use futures::future::BoxFuture;
 use log::{debug, error, info, trace, warn};
 use macaddr::MacAddr6;
@@ -662,7 +662,7 @@ impl AirPlayReceiver {
             media_clock.boxed(),
         );
 
-        let (helper, local) = spawn_fork("screen_rx", move || TcpHelper::accept_timeout(bind_ip, Self::TCP_REVERSE_CONN_TIMEOUT, recv))?;
+        let (helper, local) = TcpHelper::accept_timeout(bind_ip, Self::TCP_REVERSE_CONN_TIMEOUT, recv)?;
         match stream_type {
             StreamType::AltScreen => self.streams.alt_screen.replace(helper),
             _ => self.streams.screen.replace(helper),

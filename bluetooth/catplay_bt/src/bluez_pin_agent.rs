@@ -90,18 +90,38 @@ impl BluezPinAgent {
         Variant(Box::new(value))
     }
 
-    fn get_remote_name(device: &str) -> Option<String> {
-        let conn = dbus::blocking::Connection::new_system().ok()?;
-        let proxy = conn.with_proxy("org.bluez", device, Duration::from_millis(800));
+    async fn get_remote_name_async(device: &str) -> Option<String> {
+        let (resource, conn) = dbus_tokio::connection::new_system_sync().ok()?;
+        let resource_task = tokio::spawn(async move {
+            let _ = resource.await;
+        });
 
-        let get_prop = |key: &str| -> Option<String> {
-            let value: Result<(dbus::arg::Variant<Box<dyn dbus::arg::RefArg + 'static>>,), dbus::Error> =
-                proxy.method_call("org.freedesktop.DBus.Properties", "Get", ("org.bluez.Device1", key.to_string()));
-            let (value,) = value.ok()?;
-            value.0.as_str().map(ToString::to_string)
+        let proxy = Proxy::new("org.bluez", device, Duration::from_millis(800), conn);
+
+        let fetch_prop = |key: &'static str| {
+            let proxy = &proxy;
+            async move {
+                let res: Result<Result<(dbus::arg::Variant<Box<dyn dbus::arg::RefArg + 'static>>,), dbus::Error>, _> =
+                    time::timeout(
+                        Duration::from_millis(800),
+                        proxy.method_call(
+                            "org.freedesktop.DBus.Properties",
+                            "Get",
+                            ("org.bluez.Device1", key.to_string()),
+                        ),
+                    )
+                    .await;
+                let (value,) = res.ok()?.ok()?;
+                value.0.as_str().map(ToString::to_string)
+            }
         };
 
-        get_prop("Alias").or_else(|| get_prop("Name"))
+        let name = match fetch_prop("Alias").await {
+            Some(alias) => Some(alias),
+            None => fetch_prop("Name").await,
+        };
+        resource_task.abort();
+        name
     }
 
     fn spawn_trust_after_pairing(device: String) {
@@ -205,26 +225,13 @@ impl BluezPinAgent {
         Err(MethodErr::failed("legacy pairing requested"))
     }
 
-    fn begin_request_confirmation(&self, device: &str, passkey: u32) -> Result<oneshot::Receiver<bool>, MethodErr> {
-        debug!("RequestConfirmation for device {}: {}", device, passkey);
-        let (tx, rx) = oneshot::channel();
-
+    fn prepare_request_confirmation(&self, device: &str) -> Result<(String, String, BluezPinAgentStore), MethodErr> {
         let remote = bluez_parse_path(device);
         let Some((hci, remote_mac)) = remote else {
             debug!("invalid path: {}", device);
             return Err(MethodErr::failed("unparsable remote"));
         };
-
-        let req = PairingRequest {
-            hci,
-            remote_mac,
-            remote_name: Self::get_remote_name(device),
-            passkey,
-            responder: Arc::new(Mutex::new(Some(tx))),
-        };
-        self.pending.store(req);
-
-        Ok(rx)
+        Ok((hci, remote_mac, self.pending.clone()))
     }
 
     fn request_authorization(&self, device: &str) {
@@ -305,21 +312,33 @@ pub(crate) fn register_pin_agent_interface(cr: &mut Crossroads, path: &'static s
             (),
             |mut ctx, cr, (device, passkey): (dbus::Path<'static>, u32)| {
                 let device_s = device.to_string();
-                let rx = match cr.data_mut::<BluezPinAgent>(ctx.path()) {
-                    Some(agent) => agent.begin_request_confirmation(&device_s, passkey),
+                let prep = match cr.data_mut::<BluezPinAgent>(ctx.path()) {
+                    Some(agent) => agent.prepare_request_confirmation(&device_s),
                     None => Err(MethodErr::no_path(ctx.path())),
                 };
 
                 async move {
-                    let result = match rx {
-                        Ok(rx) => match rx.await {
-                            Ok(true) => {
-                                BluezPinAgent::spawn_trust_after_pairing(device_s);
-                                Ok(())
+                    let result = match prep {
+                        Ok((hci, remote_mac, pending)) => {
+                            debug!("RequestConfirmation for device {}: {}", device_s, passkey);
+                            let remote_name = BluezPinAgent::get_remote_name_async(&device_s).await;
+                            let (tx, rx) = oneshot::channel();
+                            pending.store(PairingRequest {
+                                hci,
+                                remote_mac,
+                                remote_name,
+                                passkey,
+                                responder: Arc::new(Mutex::new(Some(tx))),
+                            });
+                            match rx.await {
+                                Ok(true) => {
+                                    BluezPinAgent::spawn_trust_after_pairing(device_s);
+                                    Ok(())
+                                }
+                                Ok(false) => Err(MethodErr::failed("User rejected")),
+                                Err(_) => Err(MethodErr::failed("agent dropped")),
                             }
-                            Ok(false) => Err(MethodErr::failed("User rejected")),
-                            Err(_) => Err(MethodErr::failed("agent dropped")),
-                        },
+                        }
                         Err(err) => Err(err),
                     };
 

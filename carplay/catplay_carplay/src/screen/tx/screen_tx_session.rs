@@ -1,6 +1,9 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -51,6 +54,7 @@ pub struct ScreenTransmitSession {
     keep_alive_send_stats_as_body: bool,
 
     pending_ops: Arc<Mutex<VecDeque<ScreenTransmitOp>>>,
+    queued_frames: Arc<AtomicUsize>,
     nal_size_len: usize,
     frames_since_keepalive: u32,
     bytes_since_keepalive: u64,
@@ -75,6 +79,7 @@ impl ScreenTransmitSession {
         stream_latency: Duration,
     ) -> (Self, ScreenTransmitProxy) {
         let pending_ops = Arc::new(Mutex::new(VecDeque::with_capacity(max_pending_frames * 4)));
+        let queued_frames = Arc::new(AtomicUsize::new(0));
         let closed = Arc::new(Mutex::new(false));
         let notify_frame_added = Notify::new();
         let notify_frame_consumed = Notify::new();
@@ -82,6 +87,7 @@ impl ScreenTransmitSession {
         let proxy = ScreenTransmitProxy::new(
             stream_latency,
             pending_ops.clone(),
+            queued_frames.clone(),
             closed.clone(),
             notify_frame_added.clone(),
             notify_frame_consumed.clone(),
@@ -105,6 +111,7 @@ impl ScreenTransmitSession {
             queued_frames_samples: 0,
 
             pending_ops,
+            queued_frames,
             notify_frame_added,
             notify_frame_consumed,
         };
@@ -170,11 +177,13 @@ impl TcpSession for ScreenTransmitSession {
             }
 
             if self.keep_alive_send_stats_as_body {
-                self.queued_frames_sum += ops.iter().filter(|op| op.is_frame()).count() as u64;
+                self.queued_frames_sum += self.queued_frames.load(Ordering::Acquire) as u64;
                 self.queued_frames_samples += 1;
             }
 
-            (std::mem::take(&mut *ops), shutting_down)
+            let drained = std::mem::take(&mut *ops);
+            self.queued_frames.store(0, Ordering::Release);
+            (drained, shutting_down)
         };
 
         for elem in drained {

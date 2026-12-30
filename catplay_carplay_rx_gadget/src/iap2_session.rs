@@ -208,7 +208,11 @@ impl CarPlayServerSession {
             }
         }
 
-        self.publish(CarPlayServerSessionEventTx::NowPlayingMerged(self.now_playing.clone().unwrap()));
+        if !self.events_tx.is_closed()
+            && let Some(np) = self.now_playing.clone()
+        {
+            self.publish(CarPlayServerSessionEventTx::NowPlayingMerged(np));
+        }
     }
 
     pub fn new(

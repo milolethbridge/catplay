@@ -347,19 +347,19 @@ impl ScreenFrameCodec {
         body_size: usize,
         decrypted_payload_len: usize,
         current_body_len: usize,
-    ) -> usize {
-        let read_cipher = match self.crypto.as_mut().unwrap() {
-            ScreenFrameCodecCrypto::AesCtr { read_cipher, .. } => read_cipher,
-            _ => unreachable!(),
+    ) -> RtspResult<usize> {
+        let read_cipher = match self.crypto.as_mut() {
+            Some(ScreenFrameCodecCrypto::AesCtr { read_cipher, .. }) => read_cipher,
+            _ => return Err(RtspError::NotEncrypted),
         };
         let decrypted_chunk_len = current_body_len.saturating_sub(decrypted_payload_len);
         if decrypted_chunk_len > 0 {
             read_cipher
                 .apply_keystream(&mut src[header_size + decrypted_payload_len..header_size + current_body_len])
-                .expect("AES-CTR video decryption failed");
+                .map_err(|err| RtspError::UnexpectedState(format!("AES-CTR video decryption failed: {err:?}")))?;
             debug!("Decrypted AES-CTR video chunk {chunk_index}/x of {decrypted_chunk_len}/{body_size}b");
         }
-        decrypted_chunk_len
+        Ok(decrypted_chunk_len)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -383,14 +383,14 @@ impl ScreenFrameCodec {
                 decrypted_payload_len,
                 current_body_and_tag_len,
             ),
-            Some(ScreenFrameCodecCrypto::AesCtr { .. }) => Ok(self.decrypt_video_frame_chunk_aes(
+            Some(ScreenFrameCodecCrypto::AesCtr { .. }) => self.decrypt_video_frame_chunk_aes(
                 src,
                 chunk_index,
                 header_size,
                 body_size,
                 decrypted_payload_len,
                 current_body_and_tag_len,
-            )),
+            ),
             None => Ok(0),
         }
     }
@@ -580,7 +580,7 @@ impl ScreenFrameCodec {
                     let crypto_start = Instant::now();
                     write_cipher
                         .apply_keystream(&mut frame.data)
-                        .expect("AES-CTR video encryption failed");
+                        .map_err(|err| RtspError::UnexpectedState(format!("AES-CTR video encryption failed: {err:?}")))?;
                     let crypto_took = Instant::now() - crypto_start;
                     if self
                         .flags
