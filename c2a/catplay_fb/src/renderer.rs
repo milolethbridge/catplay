@@ -4,7 +4,7 @@ use std::{path::PathBuf, time::Instant};
 use ab_glyph::InvalidFont;
 use log::{debug, warn};
 
-use crate::{Anchor, AssetCache, AssetCacheError, Canvas, DirtyRect, Surface, TextAlign, UiRect, resolve_rect};
+use crate::{Anchor, AssetCache, AssetCacheError, Canvas, DirtyRect, Surface, TextAlign, UiRect, Unit, resolve_rect, resolve_unit};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetType {
@@ -54,6 +54,26 @@ pub enum RenderOp {
         font_size_pt: f32,
         color: u32, // 0xRRGGBBAA
     },
+
+    FillRoundedRect {
+        rect: UiRect,
+        radius_dp: f32,
+        rgba: u32, // 0xRRGGBBAA
+    },
+
+    StrokeRoundedRect {
+        rect: UiRect,
+        radius_dp: f32,
+        thickness_dp: f32,
+        rgba: u32, // 0xRRGGBBAA
+    },
+
+    FillCircle {
+        cx: Unit,
+        cy: Unit,
+        radius_dp: f32,
+        rgba: u32, // 0xRRGGBBAA
+    },
 }
 
 impl fmt::Debug for RenderOp {
@@ -95,6 +115,31 @@ impl fmt::Debug for RenderOp {
                 .finish(),
             Self::ReleaseAsset { id } => f.debug_struct("ReleaseAsset").field("id", id).finish(),
             Self::ReleaseFont { id } => f.debug_struct("ReleaseFont").field("id", id).finish(),
+            Self::FillRoundedRect { rect, radius_dp, rgba } => f
+                .debug_struct("FillRoundedRect")
+                .field("rect", rect)
+                .field("radius_dp", radius_dp)
+                .field("rgba", rgba)
+                .finish(),
+            Self::StrokeRoundedRect {
+                rect,
+                radius_dp,
+                thickness_dp,
+                rgba,
+            } => f
+                .debug_struct("StrokeRoundedRect")
+                .field("rect", rect)
+                .field("radius_dp", radius_dp)
+                .field("thickness_dp", thickness_dp)
+                .field("rgba", rgba)
+                .finish(),
+            Self::FillCircle { cx, cy, radius_dp, rgba } => f
+                .debug_struct("FillCircle")
+                .field("cx", cx)
+                .field("cy", cy)
+                .field("radius_dp", radius_dp)
+                .field("rgba", rgba)
+                .finish(),
         }
     }
 }
@@ -148,8 +193,8 @@ impl Renderer {
     }
 
     pub fn execute(&mut self, ops: &[RenderOp]) -> Result<(), RenderError> {
+        let frame_start = Instant::now();
         for op in ops {
-            let start = Instant::now();
             match op {
                 RenderOp::SetBackground { rgba } => {
                     Canvas::fill(&mut self.fb, *rgba);
@@ -213,6 +258,8 @@ impl Renderer {
                         Anchor::BaselineLeft => (rx as f32, ry as f32),
                         Anchor::BaselineCenter => (rx as f32 + rw as f32 / 2.0, ry as f32),
                         Anchor::BaselineRight => (rx as f32 + rw as f32, ry as f32),
+                        Anchor::CenterLeft => (rx as f32, ry as f32 + rh as f32 / 2.0),
+                        Anchor::CenterRight => (rx as f32 + rw as f32, ry as f32 + rh as f32 / 2.0),
                         _ => (rx as f32 + rw as f32 / 2.0, ry as f32 + rh as f32 / 2.0),
                     };
 
@@ -234,13 +281,43 @@ impl Renderer {
                         self.fb.add_dirty(dirty);
                     }
                 }
+                RenderOp::FillRoundedRect { rect, radius_dp, rgba } => {
+                    let r = resolve_rect(*rect, self.fb.width, self.fb.height, self.dpi);
+                    let radius_px = *radius_dp * self.dpi / 160.0;
+                    self.fb
+                        .fill_rounded_rect(r.x as i32, r.y as i32, r.w as i32, r.h as i32, radius_px, *rgba);
+                }
+                RenderOp::StrokeRoundedRect {
+                    rect,
+                    radius_dp,
+                    thickness_dp,
+                    rgba,
+                } => {
+                    let r = resolve_rect(*rect, self.fb.width, self.fb.height, self.dpi);
+                    let radius_px = *radius_dp * self.dpi / 160.0;
+                    let thickness_px = (*thickness_dp * self.dpi / 160.0).max(1.0);
+                    self.fb.stroke_rounded_rect(
+                        r.x as i32,
+                        r.y as i32,
+                        r.w as i32,
+                        r.h as i32,
+                        radius_px,
+                        thickness_px,
+                        *rgba,
+                    );
+                }
+                RenderOp::FillCircle { cx, cy, radius_dp, rgba } => {
+                    let x = resolve_unit(*cx, self.fb.width, self.dpi) as f32;
+                    let y = resolve_unit(*cy, self.fb.height, self.dpi) as f32;
+                    let radius_px = (*radius_dp * self.dpi / 160.0).max(1.0);
+                    self.fb.fill_circle(x, y, radius_px, *rgba);
+                }
                 RenderOp::ReleaseAsset { id } => self.assets.release_img(id),
                 RenderOp::ReleaseFont { id } => self.assets.release_font(id),
             }
-
-            warn!("Finished OP {op:?} in {:?}", Instant::now() - start);
         }
 
+        debug!("Finished {} render ops in {:?}", ops.len(), frame_start.elapsed());
         Ok(())
     }
 

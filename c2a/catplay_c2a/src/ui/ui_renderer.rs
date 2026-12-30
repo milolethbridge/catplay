@@ -19,6 +19,7 @@ pub struct UiRenderer {
     fps: u32,
     dpi: f32,
     fb: Renderer,
+    encoder: Option<IntraEncoder>,
     headers: BytesMut,
     last_state: UiState,
     persist_dir: Option<PathBuf>,
@@ -44,6 +45,7 @@ impl UiRenderer {
             fps,
             dpi,
             fb: Renderer::new(width, height, dpi),
+            encoder: None,
             last_state: UiState::Hidden,
             headers: BytesMut::new(),
             persist_dir,
@@ -77,7 +79,12 @@ impl UiRenderer {
 
     fn encode(&mut self) -> UiResult<BytesMut> {
         let mut out = BytesMut::new();
-        let mut encoder = IntraEncoder::new(self.width, self.height, self.fps as _)?;
+        let encoder = match self.encoder.as_mut() {
+            Some(enc) => enc,
+            None => self
+                .encoder
+                .insert(IntraEncoder::new(self.width, self.height, self.fps as _)?),
+        };
         encoder.update_rgba(Canvas::as_rgba(self.fb.framebuffer()), &mut out)?;
 
         self.headers.clear();
@@ -308,4 +315,62 @@ fn test_waiting_for_connection_keyframe_cache_cycle() {
 
     let _ = std::fs::remove_file(cache_file);
     let _ = std::fs::remove_dir(persist_dir);
+}
+
+#[test]
+fn export_polo_preview_screens() {
+    use crate::ui::PhoneOption;
+
+    let out_dir = std::env::var("CATPLAY_PREVIEW_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir().join("catplay-polo-previews"));
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // Exact 2018 VW Polo Delphi MIB2 display parameters: 800x480, 174mm width -> 116.78 DPI
+    let dpi = 800.0 / (174.0 / 25.4);
+    let mut renderer = UiRenderer::new(800, 480, 30, dpi, None).unwrap();
+
+    renderer.update(UiState::WaitingForConnection).unwrap();
+    renderer
+        .export_img_to_disk(out_dir.join("01_waiting_start.png"))
+        .unwrap();
+
+    renderer
+        .update(UiState::Connecting {
+            device: "Milo's iPhone".into(),
+            ticks: 1,
+        })
+        .unwrap();
+    renderer
+        .export_img_to_disk(out_dir.join("02_connecting.png"))
+        .unwrap();
+
+    renderer
+        .update(UiState::Pairing {
+            device: "Milo's iPhone".into(),
+            pin: "482916".into(),
+        })
+        .unwrap();
+    renderer
+        .export_img_to_disk(out_dir.join("03_pairing.png"))
+        .unwrap();
+
+    renderer
+        .update(UiState::SelectPhone {
+            devices: vec![
+                PhoneOption {
+                    mac: "AC:DF:A1:07:B0:08".into(),
+                    name: "Milo's iPhone".into(),
+                },
+                PhoneOption {
+                    mac: "AA:BB:CC:DD:EE:02".into(),
+                    name: "Lil's iPhone".into(),
+                },
+            ],
+            selected: 0,
+        })
+        .unwrap();
+    renderer
+        .export_img_to_disk(out_dir.join("04_select_phone.png"))
+        .unwrap();
 }

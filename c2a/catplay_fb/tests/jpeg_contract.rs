@@ -67,17 +67,18 @@ fn png_decoding_still_preserves_pixels() {
 }
 
 #[test]
-fn resize_samples_pixel_centers_and_preserves_rgba() {
-    let mut surface = catplay_fb::Surface::new(4, 2);
-    surface
-        .as_rgba_u32()
-        .copy_from_slice(&[0x01020304, 2, 3, 4, 5, 6, 7, 0xabcdef00]);
-    assert_eq!(surface.resized(2, 1).rgba_u32(), &[6, 0xabcdef00]);
-    assert_eq!(
-        surface.resized(3, 3).rgba_u32(),
-        &[0x01020304, 3, 4, 5, 7, 0xabcdef00, 5, 7, 0xabcdef00]
-    );
-    assert_eq!(surface.resized(4, 2).rgba(), surface.rgba());
+fn resize_bilinear_interpolates_and_preserves_rgba() {
+    let mut surface = catplay_fb::Surface::new(2, 2);
+    // 2x2: top-left (0, 20, 40, 255), top-right (100, 120, 140, 255)
+    //      bot-left (0, 20, 40, 255), bot-right (100, 120, 140, 255)
+    let left = u32::from_le_bytes([0, 20, 40, 255]);
+    let right = u32::from_le_bytes([100, 120, 140, 255]);
+    surface.as_rgba_u32().copy_from_slice(&[left, right, left, right]);
+    // 2x2 -> 1x1 averages the four corners to (50, 70, 90, 255)
+    assert_eq!(surface.resized(1, 1).rgba(), &[50, 70, 90, 255]);
+    // Identity resize preserves exact pixels
+    assert_eq!(surface.resized(2, 2).rgba(), surface.rgba());
+    // Edge cases
     assert_eq!(surface.resized(0, 3).rgba(), &[] as &[u8]);
     assert_eq!(catplay_fb::Surface::new(0, 0).resized(2, 2).rgba_u32(), &[0; 4]);
 }

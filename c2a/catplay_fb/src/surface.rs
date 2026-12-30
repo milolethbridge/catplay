@@ -127,19 +127,63 @@ impl Surface {
         if w == 0 || h == 0 || self.width == 0 || self.height == 0 {
             return Self::new(width, height);
         }
+        if self.width == width && self.height == height {
+            let layout = RasterLayout::new(width, height, w as usize).expect("invalid surface dimensions");
+            let pixels = self.backing.pixels();
+            let mut out = Vec::with_capacity(layout.pixel_count());
+            for y in 0..height as usize {
+                out.extend_from_slice(&pixels[y * self.stride..y * self.stride + width as usize]);
+            }
+            return Self::with_backing(width, height, layout, Backing::Owned(out));
+        }
+
         let layout = RasterLayout::new(width, height, w as usize).expect("invalid surface dimensions");
-        // Match image's nearest-neighbour pixel centers, including f32 rounding
-        // at exact boundaries. Compute the horizontal indices only once.
-        let indices = |src: i32, dst: u32| {
-            let ratio = src as f32 / dst as f32;
-            (0..dst).map(move |i| (((i as f32 + 0.5) * ratio) as usize).min(src as usize - 1))
-        };
-        let xs: Vec<_> = indices(self.width, w).collect();
+        let src_w = self.width as usize;
+        let src_h = self.height as usize;
         let pixels = self.backing.pixels();
+
+        let x_ratio = src_w as f32 / w as f32;
+        let y_ratio = src_h as f32 / h as f32;
+        let max_sx = (src_w - 1) as f32;
+        let max_sy = (src_h - 1) as f32;
+
+        // Precompute horizontal bilinear coordinates & weights (fixed-point 0..256).
+        let x_map: Vec<(usize, usize, u32)> = (0..w)
+            .map(|dx| {
+                let fx = ((dx as f32 + 0.5) * x_ratio - 0.5).clamp(0.0, max_sx);
+                let x0 = fx.floor() as usize;
+                let x1 = (x0 + 1).min(src_w - 1);
+                let wx = ((fx - x0 as f32) * 256.0).round() as u32;
+                (x0, x1, wx)
+            })
+            .collect();
+
         let mut out = Vec::with_capacity(layout.pixel_count());
-        for y in indices(self.height, h) {
-            let row = &pixels[y * self.stride..][..self.width as usize];
-            out.extend(xs.iter().map(|&x| row[x]));
+        for dy in 0..h {
+            let fy = ((dy as f32 + 0.5) * y_ratio - 0.5).clamp(0.0, max_sy);
+            let y0 = fy.floor() as usize;
+            let y1 = (y0 + 1).min(src_h - 1);
+            let wy = ((fy - y0 as f32) * 256.0).round() as u32;
+            let inv_wy = 256 - wy;
+
+            let row0 = &pixels[y0 * self.stride..y0 * self.stride + src_w];
+            let row1 = &pixels[y1 * self.stride..y1 * self.stride + src_w];
+
+            for &(x0, x1, wx) in &x_map {
+                let inv_wx = 256 - wx;
+                let p00 = row0[x0].to_le_bytes();
+                let p10 = row0[x1].to_le_bytes();
+                let p01 = row1[x0].to_le_bytes();
+                let p11 = row1[x1].to_le_bytes();
+
+                let mut rgba = [0u8; 4];
+                for c in 0..4 {
+                    let top = p00[c] as u32 * inv_wx + p10[c] as u32 * wx;
+                    let bot = p01[c] as u32 * inv_wx + p11[c] as u32 * wx;
+                    rgba[c] = ((top * inv_wy + bot * wy + 32768) >> 16) as u8;
+                }
+                out.push(u32::from_le_bytes(rgba));
+            }
         }
         Self::with_backing(width, height, layout, Backing::Owned(out))
     }
@@ -270,24 +314,151 @@ impl ReclaimableSurface {
     }
 }
 
-impl FontPixelSink for Surface {
-    fn blend_pixel(&mut self, x: i32, y: i32, coverage: u8) -> bool {
-        if x < 0 || y < 0 {
+impl Surface {
+    /// Blends an RGBA (`0xRRGGBBAA`) pixel with extra coverage (0..=255) onto the surface.
+    #[inline(always)]
+    pub fn blend_rgba_pixel(&mut self, x: i32, y: i32, rgba: u32, coverage: u8) -> bool {
+        if x < 0 || y < 0 || coverage == 0 {
             return false;
         }
-
-        let alpha: u8 = coverage;
-        if alpha == 0 {
+        let sr = ((rgba >> 24) & 0xFF) as u32;
+        let sg = ((rgba >> 16) & 0xFF) as u32;
+        let sb = ((rgba >> 8) & 0xFF) as u32;
+        let sa = (((rgba & 0xFF) as u32) * (coverage as u32) + 127) / 255;
+        if sa == 0 {
             return false;
         }
-
-        let src = ((alpha as u32) << 24) | self.pen_color;
-        if let Some(dst) = Canvas::get_pixel(self, x as _, y as _) {
-            *dst = blend_argb(*dst, src);
+        if let Some(dst) = Canvas::get_pixel(self, x as usize, y as usize) {
+            *dst = blend_rgba_bytes(*dst, sr, sg, sb, sa);
             return true;
         }
-
         false
+    }
+
+    pub fn fill_rounded_rect(&mut self, x: i32, y: i32, w: i32, h: i32, radius: f32, rgba: u32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let r = radius.max(0.0).min((w.min(h) as f32) * 0.5);
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(self.width);
+        let y1 = (y + h).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let cx = x as f32 + w as f32 * 0.5;
+        let cy = y as f32 + h as f32 * 0.5;
+        let hx = w as f32 * 0.5 - r;
+        let hy = h as f32 * 0.5 - r;
+
+        for py in y0..y1 {
+            let dy = (py as f32 + 0.5 - cy).abs() - hy;
+            for px in x0..x1 {
+                let dx = (px as f32 + 0.5 - cx).abs() - hx;
+                let dist = if dx > 0.0 && dy > 0.0 {
+                    (dx * dx + dy * dy).sqrt() - r
+                } else {
+                    dx.max(dy) - r
+                };
+                if dist <= -0.5 {
+                    self.blend_rgba_pixel(px, py, rgba, 255);
+                } else if dist < 0.5 {
+                    let cov = ((0.5 - dist) * 255.0).clamp(0.0, 255.0) as u8;
+                    self.blend_rgba_pixel(px, py, rgba, cov);
+                }
+            }
+        }
+        self.add_dirty(DirtyRect {
+            x: x0 as u32,
+            y: y0 as u32,
+            w: (x1 - x0) as u32,
+            h: (y1 - y0) as u32,
+        });
+    }
+
+    pub fn stroke_rounded_rect(&mut self, x: i32, y: i32, w: i32, h: i32, radius: f32, thickness: f32, rgba: u32) {
+        if w <= 0 || h <= 0 || thickness <= 0.0 {
+            return;
+        }
+        let r = radius.max(0.0).min((w.min(h) as f32) * 0.5);
+        let pad = (thickness.ceil() as i32) + 1;
+        let x0 = (x - pad).max(0);
+        let y0 = (y - pad).max(0);
+        let x1 = (x + w + pad).min(self.width);
+        let y1 = (y + h + pad).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let cx = x as f32 + w as f32 * 0.5;
+        let cy = y as f32 + h as f32 * 0.5;
+        let hx = w as f32 * 0.5 - r;
+        let hy = h as f32 * 0.5 - r;
+        let half_t = thickness * 0.5;
+
+        for py in y0..y1 {
+            let dy = (py as f32 + 0.5 - cy).abs() - hy;
+            for px in x0..x1 {
+                let dx = (px as f32 + 0.5 - cx).abs() - hx;
+                let outer_dist = if dx > 0.0 && dy > 0.0 {
+                    (dx * dx + dy * dy).sqrt() - r
+                } else {
+                    dx.max(dy) - r
+                };
+                // Stroke centered on outer_dist == -half_t (inside edge of rect)
+                let band_dist = (outer_dist + half_t).abs() - half_t;
+                if band_dist <= -0.5 {
+                    self.blend_rgba_pixel(px, py, rgba, 255);
+                } else if band_dist < 0.5 {
+                    let cov = ((0.5 - band_dist) * 255.0).clamp(0.0, 255.0) as u8;
+                    self.blend_rgba_pixel(px, py, rgba, cov);
+                }
+            }
+        }
+        self.add_dirty(DirtyRect {
+            x: x0 as u32,
+            y: y0 as u32,
+            w: (x1 - x0) as u32,
+            h: (y1 - y0) as u32,
+        });
+    }
+
+    pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, rgba: u32) {
+        if radius <= 0.0 {
+            return;
+        }
+        let x0 = ((cx - radius - 1.0).floor() as i32).max(0);
+        let y0 = ((cy - radius - 1.0).floor() as i32).max(0);
+        let x1 = ((cx + radius + 1.0).ceil() as i32).min(self.width);
+        let y1 = ((cy + radius + 1.0).ceil() as i32).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for py in y0..y1 {
+            let dy = py as f32 + 0.5 - cy;
+            for px in x0..x1 {
+                let dx = px as f32 + 0.5 - cx;
+                let dist = (dx * dx + dy * dy).sqrt() - radius;
+                if dist <= -0.5 {
+                    self.blend_rgba_pixel(px, py, rgba, 255);
+                } else if dist < 0.5 {
+                    let cov = ((0.5 - dist) * 255.0).clamp(0.0, 255.0) as u8;
+                    self.blend_rgba_pixel(px, py, rgba, cov);
+                }
+            }
+        }
+        self.add_dirty(DirtyRect {
+            x: x0 as u32,
+            y: y0 as u32,
+            w: (x1 - x0) as u32,
+            h: (y1 - y0) as u32,
+        });
+    }
+}
+
+impl FontPixelSink for Surface {
+    fn blend_pixel(&mut self, x: i32, y: i32, coverage: u8) -> bool {
+        self.blend_rgba_pixel(x, y, self.pen_color, coverage)
     }
 }
 
@@ -297,29 +468,20 @@ pub const fn argb(a: u8, r: u8, g: u8, b: u8) -> u32 {
 }
 
 #[inline(always)]
-fn blend_argb(dst: u32, src: u32) -> u32 {
-    let sa = (src >> 24) & 0xFF;
+fn blend_rgba_bytes(dst: u32, sr: u32, sg: u32, sb: u32, sa: u32) -> u32 {
     if sa == 0 {
         return dst;
     }
-
+    if sa == 255 {
+        return u32::from_le_bytes([sr as u8, sg as u8, sb as u8, 255]);
+    }
     let inv = 255 - sa;
-
-    let sr = (src >> 16) & 0xFF;
-    let sg = (src >> 8) & 0xFF;
-    let sb = src & 0xFF;
-
-    let dr = (dst >> 16) & 0xFF;
-    let dg = (dst >> 8) & 0xFF;
-    let db = dst & 0xFF;
-    let da = (dst >> 24) & 0xFF;
-
-    let r = (sr * sa + dr * inv) / 255;
-    let g = (sg * sa + dg * inv) / 255;
-    let b = (sb * sa + db * inv) / 255;
-    let a = sa + (da * inv) / 255;
-
-    (a << 24) | (r << 16) | (g << 8) | b
+    let [dr, dg, db, da] = dst.to_le_bytes();
+    let r = (sr * sa + dr as u32 * inv + 127) / 255;
+    let g = (sg * sa + dg as u32 * inv + 127) / 255;
+    let b = (sb * sa + db as u32 * inv + 127) / 255;
+    let a = sa + (da as u32 * inv + 127) / 255;
+    u32::from_le_bytes([r as u8, g as u8, b as u8, a.min(255) as u8])
 }
 
 #[cfg(test)]
@@ -407,19 +569,25 @@ mod tests {
     #[test]
     fn font_pixels_outside_right_edge_do_not_wrap() {
         let mut dst = Surface::new(2, 2);
-        dst.set_pen_color(0x00ffffff);
+        dst.set_pen_color(0xffffffff);
         assert!(!dst.blend_pixel(2, 0, 255));
         assert_eq!(dst.rgba_u32(), &[0; 4]);
         assert!(dst.blend_pixel(1, 1, 255));
         assert_eq!(dst.rgba_u32(), &[0, 0, 0, 0xffffffff]);
     }
     #[test]
-    fn font_blend_preserves_existing_word_arithmetic() {
+    fn font_blend_uses_rgba_byte_order() {
         let mut dst = Surface::new(1, 1);
-        dst.as_rgba_u32()[0] = 0x80204060;
-        dst.set_pen_color(0x00402010);
+        // Existing pixel in RGBA byte order: R=0x20, G=0x40, B=0x60, A=0x80
+        dst.as_rgba_u32()[0] = u32::from_le_bytes([0x20, 0x40, 0x60, 0x80]);
+        // Pen color in 0xRRGGBBAA format: R=0x40, G=0x20, B=0x10, A=0xFF
+        dst.set_pen_color(0x402010ff);
         assert!(dst.blend_pixel(0, 0, 128));
-        assert_eq!(dst.rgba_u32(), &[0xbf302f37]);
-        assert_eq!(dst.rgba(), &0xbf302f37u32.to_ne_bytes());
+        // sa = (255*128 + 127)/255 = 128, inv = 127
+        // r = (64*128 + 32*127 + 127)/255 = 48 (0x30)
+        // g = (32*128 + 64*127 + 127)/255 = 48 (0x30)
+        // b = (16*128 + 96*127 + 127)/255 = 56 (0x38)
+        // a = 128 + (128*127 + 127)/255 = 192 (0xC0)
+        assert_eq!(dst.rgba(), &[0x30, 0x30, 0x38, 0xc0]);
     }
 }
